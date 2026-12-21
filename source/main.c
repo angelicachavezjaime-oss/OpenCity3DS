@@ -139,9 +139,10 @@ static void draw_depth_test(float slider, int eye /* -1 left, +1 right */)
     const float maxShift = 6.0f;
     for (int i = 0; i < 3; i++) {
         float off = eye * cards[i].depth * slider * maxShift;
-        float x = 268 + i * 34 + off, y = 132 + i * 10;
-        C2D_DrawRectSolid(x, y, 0.45f + i * 0.01f, 52, 44, cards[i].col);
-        textf(x + 4, y + 28, 0.4f, COL_BG, "%s", cards[i].label);
+        // Empty band between the D-pad boxes and the face-button boxes.
+        float x = 112 + i * 62 + off, y = 30;
+        C2D_DrawRectSolid(x, y, 0.45f + i * 0.01f, 50, 40, cards[i].col);
+        textf(x + 4, y + 24, 0.4f, COL_BG, "%s", cards[i].label);
     }
 }
 
