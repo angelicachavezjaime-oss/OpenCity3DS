@@ -3,6 +3,7 @@
 #include "engine/save.h"
 #include "engine/log.h"
 #include "audio/audio.h"
+#include "ui/text.h"
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
@@ -10,7 +11,7 @@
 
 #define CFG_PATH  SAVE_DIR "/config.dat"
 #define CFG_MAGIC 0x4F434346u
-#define CFG_VER   1
+#define CFG_VER   2
 
 Config cfg;
 
@@ -24,6 +25,8 @@ void config_defaults(void)
     cfg.quality = 1;
     cfg.stereoReduce = 1;
     cfg.colorblind = 0;
+    cfg.textSize = 1;
+    cfg.skipIntro = 0;
     input_set_scheme(SCHEME_DEFAULT);
     memcpy(cfg.bind, in.bind, sizeof cfg.bind);
 }
@@ -67,4 +70,5 @@ void config_apply(void)
     if (!in.bind[ACT_PAUSE]) in.bind[ACT_PAUSE] = KEY_START;
     if (!in.bind[ACT_MAP]) in.bind[ACT_MAP] = KEY_SELECT;
     audio_set_volumes(cfg.masterVol / 10.0f, cfg.musicVol / 10.0f, cfg.sfxVol / 10.0f);
+    text_set_size_option(cfg.textSize);
 }

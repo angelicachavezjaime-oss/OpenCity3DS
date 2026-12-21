@@ -7,34 +7,34 @@
 #include <stdio.h>
 #include <string.h>
 
-static C2D_TextBuf s_tb;
+#include "ui/text.h"
 
-void ui_init(void) { s_tb = C2D_TextBufNew(8192); }
-void ui_exit(void) { if (s_tb) C2D_TextBufDelete(s_tb); s_tb = NULL; }
-void ui_frame_begin(void) { C2D_TextBufClear(s_tb); }
+// The old system-font helpers now route through the text engine (ui/text.c):
+// scale (system-font units, ~30 px per 1.0) picks the matching bitmap font.
+static TextStyle style_for(float scale, u32 color, int align)
+{
+    int font;
+    float px;
+    if (scale >= 0.78f) { font = FONT_DISPLAY; px = scale * 36.0f; }
+    else {
+        px = scale * 30.0f;
+        font = px * text_size_mul() <= 12.5f ? FONT_SMALL : FONT_UI;
+    }
+    TextStyle st = text_style(font, px, color);
+    st.align = align;
+    if (font == FONT_DISPLAY) st.flags |= TX_NOSCALE;
+    return st;
+}
+
+void ui_init(void) { text_init(); }
+void ui_exit(void) { text_exit(); }
+void ui_frame_begin(void) { text_frame_begin(); }
 
 void ui_prepare(void)
 {
     C2D_Prepare();
+    C2D_SetTintMode(C2D_TintSolid);
     C3D_DepthTest(false, GPU_ALWAYS, GPU_WRITE_COLOR);
-}
-
-static float draw_str(float x, float y, float scale, u32 color, int align, const char* s, float wrapW)
-{
-    C2D_Text t;
-    if (!s || !s[0]) return 0;
-    C2D_TextParse(&t, s_tb, s);
-    C2D_TextOptimize(&t);
-    float w = 0, h = 0;
-    C2D_TextGetDimensions(&t, scale, scale, &w, &h);
-    u32 flags = C2D_WithColor;
-    if (align == AL_CENTER) flags |= C2D_AlignCenter;
-    else if (align == AL_RIGHT) flags |= C2D_AlignRight;
-    if (wrapW > 0) {
-        flags |= C2D_WordWrap;
-        C2D_DrawText(&t, flags, x, y, 0.5f, scale, scale, color, wrapW);
-    } else C2D_DrawText(&t, flags, x, y, 0.5f, scale, scale, color);
-    return w;
 }
 
 float ui_text(float x, float y, float scale, u32 color, int align, const char* fmt, ...)
@@ -44,7 +44,8 @@ float ui_text(float x, float y, float scale, u32 color, int align, const char* f
     va_start(ap, fmt);
     vsnprintf(buf, sizeof buf, fmt, ap);
     va_end(ap);
-    return draw_str(x, y, scale, color, align, buf, 0);
+    TextStyle st = style_for(scale, color, align);
+    return text_draw(x, y, &st, buf);
 }
 
 float ui_text_shadow(float x, float y, float scale, u32 color, int align, const char* fmt, ...)
@@ -54,22 +55,25 @@ float ui_text_shadow(float x, float y, float scale, u32 color, int align, const 
     va_start(ap, fmt);
     vsnprintf(buf, sizeof buf, fmt, ap);
     va_end(ap);
-    draw_str(x + 1.5f, y + 1.5f, scale, UIC(0x000000, 200), align, buf, 0);
-    return draw_str(x, y, scale, color, align, buf, 0);
+    TextStyle st = style_for(scale, color, align);
+    st.flags |= TX_SHADOW;
+    st.shadow = UIC(0x000000, (color >> 24) > 200 ? 200 : (color >> 24));
+    return text_draw(x, y, &st, buf);
 }
 
 float ui_text_wrap(float x, float y, float w, float scale, u32 color, const char* text)
 {
-    return draw_str(x, y, scale, color, AL_LEFT, text, w);
+    TextStyle st = style_for(scale, color, AL_LEFT);
+    st.flags |= TX_WRAP;
+    st.maxW = w;
+    return text_draw(x, y, &st, text);
 }
 
 float ui_text_width(float scale, const char* text)
 {
-    C2D_Text t;
-    if (!text || !text[0]) return 0;
-    C2D_TextParse(&t, s_tb, text);
+    TextStyle st = style_for(scale, 0xFFFFFFFF, AL_LEFT);
     float w = 0, h = 0;
-    C2D_TextGetDimensions(&t, scale, scale, &w, &h);
+    text_measure(&st, text, &w, &h);
     return w;
 }
 

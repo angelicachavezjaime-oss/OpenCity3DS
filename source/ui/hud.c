@@ -1,6 +1,12 @@
-// hud.c - see hud.h
+// hud.c - see hud.h. Every piece of HUD text animates in and out with eased
+// motion (toasts slide, objectives type in, banners pop letter by letter,
+// subtitles type and fade, cash rolls). Uses the text engine (ui/text.h).
 #include "ui/hud.h"
 #include "ui/ui2d.h"
+#include "ui/text.h"
+#include "ui/intro.h"
+#include "ui/ease.h"
+#include "ui/strings.h"
 #include "ui/minimap.h"
 #include "game.h"
 #include "gameplay/mission.h"
@@ -18,19 +24,30 @@
 
 #define MAX_TOASTS 4
 #define MAX_SUBS   6
+#define TOAST_LIFE 3.4f
 
-typedef struct { char text[80]; u32 color; float t; } Toast;
-typedef struct { char who[40]; char text[160]; float t; } Sub;
+typedef struct { char text[96]; u32 color; float age; bool live; } Toast;
+typedef struct { char who[40]; char text[180]; float t, dur; } Sub;
 
 static Toast s_toast[MAX_TOASTS];
 static Sub   s_sub[MAX_SUBS];
 static int   s_subN;
-static char  s_bigTitle[40], s_bigSub[80];
+static float s_subAge;
+static char  s_bigTitle[40], s_bigSub[96];
 static float s_bigT, s_bigDur;
 static u32   s_bigColor;
 static float s_radioT;
 static int   s_lastDistrict = -1;
 static float s_districtT;
+static char  s_obj[112];
+static float s_objAge;
+static float s_cashShown;
+static float s_cashFlash;
+static int   s_cashDir;
+static bool  s_cashInit;
+// mission intro card
+static char  s_cardNum[24], s_cardName[48], s_cardGiver[64];
+static float s_cardT = -1;
 
 void hud_reset(void)
 {
@@ -39,18 +56,21 @@ void hud_reset(void)
     s_bigT = 0;
     s_radioT = 0;
     s_lastDistrict = -1;
+    s_obj[0] = 0;
+    s_cardT = -1;
+    s_cashInit = false;
 }
 
 void hud_msg(u32 rgb, const char* fmt, ...)
 {
-    // shift older toasts down
     for (int i = MAX_TOASTS - 1; i > 0; i--) s_toast[i] = s_toast[i - 1];
     va_list ap;
     va_start(ap, fmt);
     vsnprintf(s_toast[0].text, sizeof s_toast[0].text, fmt, ap);
     va_end(ap);
     s_toast[0].color = rgb;
-    s_toast[0].t = 3.2f;
+    s_toast[0].age = 0;
+    s_toast[0].live = true;
 }
 
 void hud_big(const char* title, const char* sub, float secs, u32 rgb)
@@ -61,34 +81,64 @@ void hud_big(const char* title, const char* sub, float secs, u32 rgb)
     s_bigColor = rgb;
 }
 
+void hud_mission_card(int number, const char* name, const char* giver, bool final)
+{
+    if (final) snprintf(s_cardNum, sizeof s_cardNum, "%s", S(STR_MISSION_FINAL));
+    else snprintf(s_cardNum, sizeof s_cardNum, S(STR_MISSION_FMT), number);
+    snprintf(s_cardName, sizeof s_cardName, "%s", name ? name : "");
+    snprintf(s_cardGiver, sizeof s_cardGiver, S(STR_GIVER_FMT), giver ? giver : "");
+    s_cardT = 0;
+    s_bigT = 0;
+    audio_sfx(SFX_STINGER, 1.0f, 0);
+}
+
 void hud_subtitle(const char* who, const char* text, float secs)
 {
     if (s_subN >= MAX_SUBS) return;
     Sub* s = &s_sub[s_subN++];
     snprintf(s->who, sizeof s->who, "%s", who ? who : "");
     snprintf(s->text, sizeof s->text, "%s", text ? text : "");
-    float auto_t = 1.8f + 0.05f * (float)strlen(s->text);
-    s->t = secs > 0 ? secs : (auto_t > 6.5f ? 6.5f : auto_t);
+    float auto_t = 2.0f + 0.055f * (float)strlen(s->text);
+    s->dur = s->t = secs > 0 ? secs : (auto_t > 7.0f ? 7.0f : auto_t);
+    if (s_subN == 1) s_subAge = 0;
 }
 
 bool hud_subtitle_busy(void) { return s_subN > 0; }
-void hud_radio_popup(void) { s_radioT = 2.5f; }
+void hud_radio_popup(void) { s_radioT = 2.6f; }
 
 void hud_update(float dt)
 {
-    for (int i = 0; i < MAX_TOASTS; i++) if (s_toast[i].t > 0) s_toast[i].t -= dt;
+    for (int i = 0; i < MAX_TOASTS; i++) if (s_toast[i].live) { s_toast[i].age += dt; if (s_toast[i].age > TOAST_LIFE) s_toast[i].live = false; }
     if (s_subN > 0) {
+        s_subAge += dt;
         s_sub[0].t -= dt;
         if (s_sub[0].t <= 0) {
             for (int i = 1; i < s_subN; i++) s_sub[i - 1] = s_sub[i];
             s_subN--;
+            s_subAge = 0;
         }
     }
     if (s_bigT > 0) s_bigT -= dt;
     if (s_radioT > 0) s_radioT -= dt;
+    if (s_cardT >= 0) { s_cardT += dt; if (s_cardT > 4.2f) s_cardT = -1; }
     int d = city_district_at(g.pl.pos.x, g.pl.pos.z);
-    if (d != s_lastDistrict) { s_lastDistrict = d; s_districtT = 3.0f; }
-    if (s_districtT > 0) s_districtT -= dt;
+    if (d != s_lastDistrict) { s_lastDistrict = d; s_districtT = 0; }
+    s_districtT += dt;
+    // objective text typing in when it changes
+    const char* obj = mission_active() ? mission_objective() : side_objective();
+    if (!obj) obj = "";
+    if (strcmp(obj, s_obj) != 0) { snprintf(s_obj, sizeof s_obj, "%s", obj); s_objAge = 0; }
+    s_objAge += dt;
+    // rolling cash counter
+    float cash = (float)g.pl.cash;
+    if (!s_cashInit) { s_cashShown = cash; s_cashInit = true; }
+    if (fabsf(cash - s_cashShown) >= 0.5f) {
+        s_cashDir = cash > s_cashShown ? 1 : -1;
+        if (s_cashFlash <= 0) s_cashFlash = 0.6f;
+        float step = maxf(fabsf(cash - s_cashShown) * smooth_k(6.0f, dt), 30.0f * dt);
+        s_cashShown = approachf(s_cashShown, cash, step);
+    }
+    if (s_cashFlash > 0) s_cashFlash -= dt;
 }
 
 static u32 speaker_color(const char* who)
@@ -122,7 +172,7 @@ static void draw_reticles(void)
     if (p->lock >= 0 && g.ped[p->lock].active) {
         Ped* e = &g.ped[p->lock];
         if (gfx3d_project(v3(e->pos.x, e->pos.y + 1.1f * e->scale, e->pos.z), &sx, &sy, &dep)) {
-            float r = clampf(260.0f / maxf(dep, 1.0f), 8, 26);
+            float r = clampf(260.0f / maxf(dep, 1.0f), 8, 26) * (1.0f + 0.08f * sinf(g.time * 8));
             u32 c = UIC(0xFF4040, 255);
             ui_rect(sx - r, sy - r, 6, 2, c); ui_rect(sx - r, sy - r, 2, 6, c);
             ui_rect(sx + r - 6, sy - r, 6, 2, c); ui_rect(sx + r - 2, sy - r, 2, 6, c);
@@ -142,14 +192,51 @@ static void draw_reticles(void)
         if (!guard && !(e->mission && e->name)) continue;
         if (!gfx3d_project(v3(e->pos.x, e->pos.y + 2.25f * e->scale, e->pos.z), &sx, &sy, &dep)) continue;
         if (guard) {
-            u32 c = e->hostile ? UIC(0xFF3030, 255) : UIC(0xFFD040, 255);
-            ui_text_shadow(sx, sy - 22, 0.9f, c, AL_CENTER, "%s", e->hostile ? "!" : "?");
+            TextStyle st = text_style(FONT_DISPLAY, 30, e->hostile ? UIC(0xFF3030, 255) : UIC(0xFFD040, 255));
+            st.flags = TX_NOSCALE | TX_OUTLINE | (e->hostile ? TX_SHAKE : TX_WAVE);
+            st.align = TA_CENTER;
+            st.t = g.time;
+            text_draw(sx, sy - 30, &st, e->hostile ? "!" : "?");
             if (!e->hostile) ui_bar(sx - 12, sy - 2, 24, 3, e->alert, UIC(0xFF6030, 255), UIC(0x202020, 200));
-        } else if (e->name) {
-            ui_text_shadow(sx, sy - 10, 0.38f, UIC(0xFFE0A0, 255), AL_CENTER, "%s", e->name);
+        } else {
+            TextStyle st = text_style(FONT_SMALL, 13, UIC(0xFFE0A0, 255));
+            st.flags = TX_SHADOW;
+            st.align = TA_CENTER;
+            text_draw(sx, sy - 12, &st, e->name);
             if (e->maxHp > 100) ui_bar(sx - 20, sy + 4, 40, 3, e->hp / e->maxHp, UIC(0xFF5050, 255), UIC(0x202020, 200));
         }
     }
+}
+
+static void draw_card(void)
+{
+    if (s_cardT < 0) return;
+    float t = s_cardT;
+    float out = 1.0f - smooth_step(3.6f, 4.2f, t);
+    float band = ease_out_cubic(t / 0.35f) * out;
+    ui_rect(0, 70, 400, 92 * band, UIC(0x000000, (u8)(150 * out)));
+    ui_rect(0, 70, 400 * ease_out_cubic(t / 0.5f), 2, UIC(0xFFD060, (u8)(255 * out)));
+    ui_rect(400 - 400 * ease_out_cubic((t - 0.1f) / 0.5f), 160, 400, 2, UIC(0xFFD060, (u8)(255 * out)));
+    TextStyle n = text_style(FONT_HUD, 22, UIC(0xFFD060, 255));
+    n.flags = TX_NOSCALE | TX_SHADOW;
+    n.align = TA_CENTER;
+    n.alpha = smooth_step(0.1f, 0.4f, t) * out;
+    n.spacing = 3.0f + 6.0f * (1.0f - ease_out_cubic((t - 0.1f) / 0.6f));
+    text_draw(200, 76, &n, s_cardNum);
+    TextStyle m = text_style(FONT_DISPLAY, 52, UIC(0xFFFFFF, 255));
+    m.flags = TX_NOSCALE | TX_GRADIENT | TX_GLOW | TX_OUTLINE;
+    m.color2 = UIC(0xFFC860, 255);
+    m.glow = UIC(0xFF6A40, 140);
+    m.outline = UIC(0x201028, 230);
+    m.alpha = out;
+    float sx = -10000.0f;
+    if (t > 1.2f && t < 1.9f) sx = 40.0f + (t - 1.2f) / 0.7f * 320.0f;
+    kinetic_text(200, 98, &m, s_cardName, t - 0.25f, 0.045f, 0.4f, KT_SLIDE, sx);
+    TextStyle gv = text_style(FONT_UI, 15, UIC(0xD8DCF8, 255));
+    gv.flags = TX_NOSCALE | TX_SHADOW;
+    gv.align = TA_CENTER;
+    gv.alpha = smooth_step(0.9f, 1.3f, t) * out;
+    text_draw(200, 140, &gv, s_cardGiver);
 }
 
 void hud_draw_top(void)
@@ -164,96 +251,160 @@ void hud_draw_top(void)
     ui_bar(10, 22, 120, 4, p->stamina / p->maxStamina, UIC(0x50C8FF, 255), UIC(0x203040, 220));
     const WeaponDef* w = weapon_def(p->weapon);
     ui_rect(10, 31, 10, 10, UIC(w->color, 255));
-    if (w->ranged) ui_text(24, 29, 0.42f, UIC(0xF0F0FF, 255), AL_LEFT, "%s  %d", w->name, p->ammo[p->weapon]);
-    else ui_text(24, 29, 0.42f, UIC(0xF0F0FF, 255), AL_LEFT, "%s", w->name);
+    TextStyle ws = text_style(FONT_SMALL, 13, UIC(0xF0F0FF, 255));
+    ws.flags = TX_SHADOW;
+    if (w->ranged) text_drawf(24, 29, &ws, "%s  %d", w->name, p->ammo[p->weapon]);
+    else text_draw(24, 29, &ws, w->name);
 
-    // ---- cash / stars / clock (top-right)
-    ui_text_shadow(394, 2, 0.62f, UIC(0x70FF90, 255), AL_RIGHT, "$%ld", (long)p->cash);
+    // ---- cash (rolling counter with a pop), stars, clock (top-right)
+    float pop = s_cashFlash > 0 ? ease_out_back(1.0f - s_cashFlash / 0.6f) : 1.0f;
+    TextStyle cs = text_style(FONT_HUD, 26 * (s_cashFlash > 0 ? (1.0f + 0.25f * (1.0f - pop)) : 1.0f),
+                              s_cashFlash > 0 ? (s_cashDir > 0 ? UIC(0x80FF90, 255) : UIC(0xFF8080, 255)) : UIC(0x70FF90, 255));
+    cs.flags = TX_SHADOW;
+    cs.align = TA_RIGHT;
+    text_number(394, 0, &cs, "$", (long)(s_cashShown + 0.5f), true);
     int stars = wanted_stars();
     bool blink = stars > 0 && wanted_seen() && fmodf(g.time, 0.5f) < 0.25f;
     for (int i = 0; i < 5; i++) {
         float cx = 388 - (4 - i) * 15.0f;
         bool on = i < stars;
-        ui_star(cx, 30, 7.0f, UIC(0x000000, 160));
-        ui_star(cx, 29, 6.5f, on ? (blink ? UIC(0xFFFFFF, 255) : UIC(0xFFD030, 255)) : UIC(0x505060, 160));
+        ui_star(cx, 31, 7.0f, UIC(0x000000, 160));
+        ui_star(cx, 30, 6.5f, on ? (blink ? UIC(0xFFFFFF, 255) : UIC(0xFFD030, 255)) : UIC(0x505060, 160));
     }
-    ui_text_shadow(394, 38, 0.4f, UIC(0xD0D8FF, 255), AL_RIGHT, "%s  %s", game_time_string(), sky_weather_name(g.weather));
+    TextStyle clock = text_style(FONT_SMALL, 13, UIC(0xD0D8FF, 255));
+    clock.flags = TX_SHADOW;
+    clock.align = TA_RIGHT;
+    text_drawf(394, 38, &clock, "%s  %s", game_time_string(), sky_weather_name(g.weather));
 
-    // ---- objective / timers (top-center)
-    const char* obj = mission_active() ? mission_objective() : side_objective();
-    if (obj && obj[0]) {
-        float tw = ui_text_width(0.45f, obj);
-        if (tw > 240) tw = 240;
-        ui_rect(200 - tw * 0.5f - 6, 52, tw + 12, 18, UIC(0x101428, 170));
-        ui_text_shadow(200, 53, 0.45f, UIC(0xFFE070, 255), AL_CENTER, "%s", obj);
+    // ---- objective (types in), timers (top-center)
+    if (s_obj[0]) {
+        TextStyle os = text_style(FONT_UI, 15, UIC(0xFFE070, 255));
+        os.flags = TX_SHADOW | TX_ELLIPSIS;
+        os.maxW = 250;
+        os.align = TA_CENTER;
+        os.reveal = s_objAge * 50.0f;
+        float tw, th;
+        text_measure(&os, s_obj, &tw, &th);
+        float a = ease_out_cubic(s_objAge / 0.3f);
+        ui_rect(200 - tw * 0.5f * a - 8, 52, (tw + 16) * a, th + 4, UIC(0x101428, 170));
+        text_draw(200, 53, &os, s_obj);
     }
     float timer = mission_active() ? mission_timer() : side_timer();
     if (timer >= 0) {
         int s = (int)ceilf(timer);
-        ui_text_shadow(200, 70, 0.8f, s <= 10 ? UIC(0xFF5050, 255) : UIC(0xFFFFFF, 255), AL_CENTER, "%d:%02d", s / 60, s % 60);
+        TextStyle ts = text_style(FONT_HUD, 30, s <= 10 ? UIC(0xFF5050, 255) : UIC(0xFFFFFF, 255));
+        ts.flags = TX_SHADOW | (s <= 5 ? TX_SHAKE : 0);
+        ts.t = g.time;
+        ts.align = TA_CENTER;
+        text_drawf(200, 72, &ts, "%d:%02d", s / 60, s % 60);
     }
     float surv = mission_progress_timer();
     if (surv >= 0) {
-        ui_text_shadow(200, 72, 0.5f, UIC(0xFFFFFF, 255), AL_CENTER, "Drilling... %d", (int)ceilf(surv));
-        ui_bar(140, 92, 120, 6, 1.0f - surv / 30.0f, UIC(0xFFD040, 255), UIC(0x303030, 200));
+        ui_text_shadow(200, 74, 0.5f, UIC(0xFFFFFF, 255), AL_CENTER, "Drilling... %d", (int)ceilf(surv));
+        ui_bar(140, 94, 120, 6, 1.0f - surv / 30.0f, UIC(0xFFD040, 255), UIC(0x303030, 200));
     }
 
-    // ---- district name when entering a new one
-    if (s_districtT > 0 && s_lastDistrict > 0)
-        ui_text_shadow(200, 30, 0.55f, UIC(0xFFFFFF, (int)(255 * clampf(s_districtT, 0, 1))), AL_CENTER, "%s", city_district_name(s_lastDistrict));
+    // ---- district name: tracks in, then fades
+    if (s_lastDistrict > 0 && s_districtT < 3.2f) {
+        TextStyle ds = text_style(FONT_DISPLAY, 30, UIC(0xFFFFFF, 255));
+        ds.flags = TX_NOSCALE | TX_SHADOW;
+        ds.align = TA_CENTER;
+        ds.alpha = fade_window(s_districtT, 0.0f, 0.4f, 3.2f, 0.6f);
+        ds.spacing = 1.0f + 8.0f * (1.0f - ease_out_cubic(s_districtT / 1.2f));
+        text_draw(200, 22, &ds, city_district_name(s_lastDistrict));
+    }
 
     // ---- vehicle info (bottom-left)
     if (p->state == PL_DRIVE && p->veh >= 0) {
         Vehicle* v = &g.veh[p->veh];
         const VehDef* d = veh_def(v->type);
         ui_panel(4, 176, 116, 44, UIC(0x101428, 150), UIC(0x404A78, 200));
-        ui_text_shadow(10, 178, 0.75f, UIC(0xFFFFFF, 255), AL_LEFT, "%d", (int)(fabsf(v->speed) * 3.6f));
-        ui_text(72, 186, 0.4f, UIC(0xA0A8D0, 255), AL_LEFT, "km/h");
-        ui_text(10, 204, 0.36f, UIC(0xC8CCE8, 255), AL_LEFT, "%s %s", d->brand, d->model);
+        TextStyle sp = text_style(FONT_HUD, 32, UIC(0xFFFFFF, 255));
+        sp.flags = TX_SHADOW;
+        text_number(10, 176, &sp, NULL, (long)(fabsf(v->speed) * 3.6f), false);
+        TextStyle un = text_style(FONT_SMALL, 12, UIC(0xA0A8D0, 255));
+        text_draw(70, 190, &un, "km/h");
+        TextStyle vn = text_style(FONT_SMALL, 12, UIC(0xC8CCE8, 255));
+        vn.flags = TX_ELLIPSIS;
+        vn.maxW = 72;
+        text_drawf(10, 205, &vn, "%s %s", d->brand, d->model);
         ui_bar(84, 210, 30, 4, v->health / d->health, UIC(0x50E070, 255), UIC(0x402020, 220));
     }
 
     // ---- arrest progress
     float ar = wanted_arrest_progress();
     if (ar > 0.02f) {
-        ui_text_shadow(200, 96, 0.55f, UIC(0xFF6060, 255), AL_CENTER, "GETTING NABBED! Move!");
-        ui_bar(150, 116, 100, 6, ar, UIC(0xFF4040, 255), UIC(0x202020, 200));
+        TextStyle as = text_style(FONT_DISPLAY, 26, UIC(0xFF6060, 255));
+        as.flags = TX_NOSCALE | TX_SHADOW | TX_SHAKE;
+        as.t = g.time;
+        as.align = TA_CENTER;
+        text_draw(200, 96, &as, "GETTING NABBED!  MOVE!");
+        ui_bar(150, 124, 100, 6, ar, UIC(0xFF4040, 255), UIC(0x202020, 200));
     }
 
-    // ---- toasts (left)
+    // ---- toasts: slide in from the left, slide out
     for (int i = 0; i < MAX_TOASTS; i++) {
         Toast* t = &s_toast[i];
-        if (t->t <= 0) continue;
-        u8 a = (u8)(255 * clampf(t->t, 0, 1));
-        ui_text_shadow(8, 54 + i * 15.0f, 0.43f, UIC(t->color, a), AL_LEFT, "%s", t->text);
+        if (!t->live) continue;
+        float in_ = ease_out_back(t->age / 0.35f);
+        float out = smooth_step(TOAST_LIFE - 0.4f, TOAST_LIFE, t->age);
+        TextStyle ts = text_style(FONT_UI, 14, UIC(t->color, 255));
+        ts.flags = TX_SHADOW | TX_RICH;
+        ts.alpha = clampf(t->age / 0.15f, 0, 1) * (1.0f - out);
+        text_draw(8 - (1.0f - in_) * 120.0f - out * 40.0f, 54 + i * 15.0f, &ts, t->text);
     }
 
-    // ---- radio popup
+    // ---- radio popup slides down
     if (s_radioT > 0) {
         const char* name = g.radio < 0 ? "Radio off" : audio_station_name(g.radio);
-        ui_panel(120, 128, 160, 22, UIC(0x101428, 200), UIC(0xFF70C0, 220));
-        ui_text(200, 131, 0.45f, UIC(0xFFFFFF, 255), AL_CENTER, "%s", name);
+        float a = fade_window(2.6f - s_radioT, 0, 0.25f, 2.6f, 0.4f);
+        float y = 128 - (1.0f - ease_out_back((2.6f - s_radioT) / 0.35f)) * 20.0f;
+        ui_panel(110, y, 180, 24, UIC(0x101428, (u8)(210 * a)), UIC(0xFF70C0, (u8)(220 * a)));
+        TextStyle rs = text_style(FONT_UI, 15, UIC(0xFFFFFF, 255));
+        rs.align = TA_CENTER;
+        rs.alpha = a;
+        text_draw(200, y + 3, &rs, name);
     }
 
-    // ---- subtitles (bottom)
+    // ---- subtitles: fade in, type in, fade out
     if (s_subN > 0) {
-        float scale = cfg.subtitleSize ? 0.55f : 0.46f;
-        float h = cfg.subtitleSize ? 52 : 44;
-        ui_rect(20, 236 - h, 360, h, UIC(0x080A18, 200));
-        ui_text(28, 238 - h, 0.42f, speaker_color(s_sub[0].who), AL_LEFT, "%s", s_sub[0].who);
-        ui_text_wrap(28, 252 - h, 344, scale, UIC(0xFFFFFF, 255), s_sub[0].text);
+        Sub* s = &s_sub[0];
+        float a = fade_window(s->dur - s->t, 0.0f, 0.2f, s->dur, 0.25f);
+        TextStyle body = text_style(FONT_UI, cfg.subtitleSize ? 17 : 15, UIC(0xFFFFFF, 255));
+        body.flags = TX_WRAP | TX_SHADOW;
+        body.maxW = 344;
+        body.reveal = s_subAge * 60.0f;
+        body.alpha = a;
+        float bw, bh;
+        text_measure(&body, s->text, &bw, &bh);
+        float h = bh + 22;
+        ui_rect(20, 236 - h, 360, h, UIC(0x080A18, (u8)(200 * a)));
+        TextStyle who = text_style(FONT_SMALL, 13, speaker_color(s->who));
+        who.alpha = a;
+        text_draw(28, 238 - h, &who, s->who);
+        text_draw(28, 252 - h, &body, s->text);
     }
 
-    // ---- banner
+    // ---- banner: letters pop in, subtitle fades
     if (s_bigT > 0) {
         float age = s_bigDur - s_bigT;
-        float sc = age < 0.2f ? 0.6f + age * 2.0f : 1.0f;
-        u8 a = (u8)(255 * clampf(s_bigT * 2.0f, 0, 1));
-        ui_rect(0, 132, 400, 46, UIC(0x000000, (u8)(a * 0.55f)));
-        ui_text_shadow(200, 132, 1.05f * sc, UIC(s_bigColor, a), AL_CENTER, "%s", s_bigTitle);
-        if (s_bigSub[0]) ui_text_shadow(200, 162, 0.5f, UIC(0xFFFFFF, a), AL_CENTER, "%s", s_bigSub);
+        float a = clampf(s_bigT * 2.0f, 0, 1);
+        ui_rect(0, 132, 400, 50, UIC(0x000000, (u8)(a * 140)));
+        TextStyle bt = text_style(FONT_DISPLAY, 42, UIC(s_bigColor, 255));
+        bt.flags = TX_NOSCALE | TX_SHADOW | TX_GLOW;
+        bt.glow = UIC(s_bigColor, 120);
+        bt.alpha = a;
+        kinetic_text(200, 132, &bt, s_bigTitle, age, 0.03f, 0.35f, KT_POP, -10000);
+        if (s_bigSub[0]) {
+            TextStyle bs = text_style(FONT_UI, 15, UIC(0xFFFFFF, 255));
+            bs.flags = TX_SHADOW;
+            bs.align = TA_CENTER;
+            bs.alpha = a * smooth_step(0.2f, 0.5f, age);
+            text_draw(200, 166, &bs, s_bigSub);
+        }
     }
 
+    draw_card();
     if (cfg.minimapTop) hud_draw_minimap_top();
 }
 

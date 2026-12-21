@@ -95,3 +95,23 @@ If Luma shows an exception screen, press **A** to save a crash dump in `sdmc:/lu
 72. HOME button mid-game → resume → the phone opens paused; audio resumes.
 73. Close the lid mid-drive → open → resumes paused, no audio glitch.
 74. 30-minute soak with heavy chaos: no crash; the debug menu's free linear memory stays stable.
+
+## R1: text, boot and loading
+75. Cold boot: a black screen, then the lantern and "NOODLE LANTERN" letters rise in one by one, with a low swell and a click.
+76. The legal card fades in line by line; the bottom screen shows the health note.
+77. Any button after 1.5 s skips straight to the finished title. Before 1.5 s, buttons do nothing.
+78. Title reveal: OPEN CITY letters rise with overshoot, the 3DS badge bounces in, PORT VESPER tracks in, and a light streak sweeps across. Skyline layers scroll at different speeds.
+79. The bottom shows a breathing "PRESS START" glow, a touch icon, the version and the studio name. START, A or touch → loading.
+80. Loading: the bar eases forward with a moving shine, the little car bounces on the bar, the percentage uses the HUD font, and the stage label and the funny line change with each real stage.
+81. Loading top screen: a rotating car drops in with a bounce on a glowing turntable; the brand and model names slide in; it switches every 5 s.
+82. Tips crossfade every 4.5 s and show button icons inline.
+83. Loading finishes on its own and moves to the title menu with the city flyover and the logo.
+84. Options → Skip intro = On: the next boot starts at the title reveal.
+85. Options → Text size Small / Large changes menu and HUD body text size; nothing overlaps badly.
+86. Starting a story mission shows the mission card ("MISSION 03", the name sliding in, the giver line) with a stinger sound.
+87. Objective text types itself in whenever it changes; toasts slide in from the left and out.
+88. Subtitles fade in, type in, and fade out, with the speaker name in colour.
+89. Text Lab (debug menu): all 5 pages render; the glyph page shows accented letters for the UI fonts; the 500-glyph stress figure is shown.
+90. Text Lab page 5 with the 3D slider up: the four DEPTH lines sit at visibly different depths.
+91. Stereo on, title and boot: text is crisp in both eyes, with no garbage in the right eye during boot.
+92. Log file: font load lines (4 fonts, glyph counts) at boot; text stats (peak glyphs) at exit.

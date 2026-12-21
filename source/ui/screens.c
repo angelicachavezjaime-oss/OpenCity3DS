@@ -1,128 +1,12 @@
 // screens.c - see screens.h
 #include "ui/screens.h"
 #include "ui/ui2d.h"
+#include "ui/strings.h"
 #include "engine/input.h"
 #include "engine/mathx.h"
 #include "audio/audio.h"
 #include <stdio.h>
 #include <string.h>
-
-// ------------------------------------------------------------------ loading screen
-static const char* kTips[] = {
-    "Tap B to jump. Hold B to sprint - watch the blue stamina bar.",
-    "D-pad Left/Right turns the camera. Tap R to snap it behind you.",
-    "Hold R on foot to aim over your shoulder. Gyro aim is in Options.",
-    "Stop your car in the Spray Away marker to clear your heat.",
-    "Hold L to lock on to the nearest troublemaker. Tap again to switch.",
-    "Changing cars while nobody's watching knocks off a heat star.",
-    "Hidden mixtapes are scattered around Port Vesper. Find all 20!",
-    "Six orange ramps hide stunt jumps. Hit them at full speed.",
-    "Tap PHONE on the bottom screen for the map, gigs and options.",
-    "In a car, D-pad Up/Down changes the radio station.",
-    "Y is a dodge roll on foot. Great against charging bosses.",
-    "Push the 3D slider up for depth - the game lowers detail to keep up.",
-};
-#define NTIPS ((int)(sizeof kTips / sizeof kTips[0]))
-
-#define SKY_TOP   0x2A1450
-#define SKY_MID   0xC8508C
-#define SKY_BOT   0xFF9A5A
-
-static void sun(float cx, float cy, float r, float t)
-{
-    ui_circle(cx, cy, r + 6, UIC(0xFFB070, 60));
-    ui_circle(cx, cy, r, UIC(0xFFD060, 255));
-    ui_circle(cx, cy + r * 0.35f, r * 0.8f, UIC(0xFF8A50, 120));
-    // retro stripes slide downward
-    for (int i = 0; i < 6; i++) {
-        float y = cy + 4 + i * (r * 0.17f) + fmodf(t * 6.0f, r * 0.17f);
-        float th = 1.0f + i * 1.2f;
-        if (y + th > cy + r) break;
-        float dy = y - cy;
-        float hw = sqrtf(maxf(0, r * r - dy * dy));
-        ui_rect(cx - hw, y, hw * 2, th, UIC(SKY_BOT, 255));
-    }
-}
-
-void loading_draw_top(int eye, float slider, float progress, float t)
-{
-    float es = eye ? 1.0f : -1.0f;
-    float far = -es * slider * 5.0f, mid = -es * slider * 2.0f, near = es * slider * 3.0f;
-    ui_grad(0, 0, 400, 130, UIC(SKY_TOP, 255), UIC(SKY_MID, 255));
-    ui_grad(0, 130, 400, 70, UIC(SKY_MID, 255), UIC(SKY_BOT, 255));
-    // twinkling stars
-    for (int i = 0; i < 26; i++) {
-        float x = (float)(hash3(i, 1, 2) % 400) + far, y = (float)(hash3(i, 3, 4) % 90);
-        float tw = 0.5f + 0.5f * sinf(t * 3.0f + i);
-        ui_rect(x, y, 2, 2, UIC(0xFFFFFF, (u8)(120 + 120 * tw)));
-    }
-    sun(200 + far, 150, 62, t);
-    // skyline rises with progress
-    for (int i = 0; i < 20; i++) {
-        float bw = 14.0f + (float)(hash3(i, 7, 1) % 14);
-        float x = i * 20.5f - 6 + mid;
-        float hmax = 30.0f + (float)(hash3(i, 9, 2) % 80);
-        float k = clampf(progress * 1.5f - (float)(hash3(i, 5, 5) % 100) / 200.0f, 0, 1);
-        k = 1.0f - (1.0f - k) * (1.0f - k);
-        float h = hmax * k;
-        if (h < 1) continue;
-        float y = 200 - h;
-        ui_rect(x, y, bw, h, UIC(0x2A1A40, 255));
-        // lit windows appear as the city "loads"
-        for (int wy = 0; wy < (int)(h / 9); wy++) {
-            for (int wx = 0; wx < (int)(bw / 6); wx++) {
-                u32 hh = hash3(i * 31 + wx, wy, 3);
-                if ((hh % 100) > (u32)(progress * 85)) continue;
-                ui_rect(x + 2 + wx * 6, y + 4 + wy * 9, 3, 4, UIC(0xFFE08A, 230));
-            }
-        }
-        if (hmax > 90 && k >= 1.0f) ui_rect(x + bw * 0.5f - 0.5f, y - 10, 1, 10, UIC(0x2A1A40, 255));
-    }
-    // road + car
-    ui_rect(0, 200, 400, 40, UIC(0x1A1424, 255));
-    for (int i = 0; i < 12; i++) {
-        float x = fmodf(i * 40.0f - t * 120.0f, 480.0f) - 40.0f + near;
-        ui_rect(x, 218, 20, 3, UIC(0xE6C83C, 255));
-    }
-    float cx = fmodf(t * 70.0f, 520.0f) - 60.0f + near;
-    ui_rect(cx, 196, 52, 12, UIC(0xF0C020, 255));
-    ui_rect(cx + 12, 188, 26, 9, UIC(0xF0C020, 255));
-    ui_rect(cx + 15, 190, 9, 6, UIC(0x2E3A4E, 255));
-    ui_rect(cx + 26, 190, 9, 6, UIC(0x2E3A4E, 255));
-    ui_circle(cx + 12, 209, 5, UIC(0x101010, 255));
-    ui_circle(cx + 40, 209, 5, UIC(0x101010, 255));
-    ui_tri(cx + 52, 199, cx + 110, 192, cx + 110, 212, UIC(0xFFF4C0, 70));
-    // title
-    float wob = sinf(t * 2.0f) * 2.0f;
-    ui_text_shadow(200 + near * 1.5f, 18 + wob, 1.35f, UIC(0xFFFFFF, 255), AL_CENTER, "OPEN CITY 3DS");
-    ui_text_shadow(200 + near * 1.2f, 60 + wob * 0.5f, 0.6f, UIC(0xFFD060, 255), AL_CENTER, "P  O  R  T     V  E  S  P  E  R");
-}
-
-void loading_draw_bottom(float progress, const char* step, float t, bool done)
-{
-    ui_grad(0, 0, 320, 240, UIC(0x141830, 255), UIC(0x2A1450, 255));
-    // spinning hubcap
-    float cx = 160, cy = 64;
-    ui_circle(cx, cy, 30, UIC(0x101010, 255));
-    ui_circle(cx, cy, 20, UIC(0xB8BCC8, 255));
-    for (int i = 0; i < 5; i++) {
-        float a = t * (done ? 1.5f : 6.0f) + i * 1.2566f;
-        ui_line(cx, cy, cx + cosf(a) * 18, cy + sinf(a) * 18, 3, UIC(0x6A6E7A, 255));
-    }
-    ui_circle(cx, cy, 5, UIC(0xFFD040, 255));
-    // segmented progress bar
-    int segs = 20;
-    for (int i = 0; i < segs; i++) {
-        bool on = (float)i / segs < progress;
-        ui_rect(20 + i * 14.0f, 112, 12, 14, on ? UIC(i % 2 ? 0xFF70C0 : 0xFFD040, 255) : UIC(0x2C3354, 255));
-    }
-    ui_text(160, 132, 0.5f, UIC(0xFFFFFF, 255), AL_CENTER, "%d%%", (int)(progress * 100.0f + 0.5f));
-    ui_text(160, 152, 0.45f, UIC(0x9AA0C8, 255), AL_CENTER, "%s", done ? "Port Vesper is ready." : step);
-    int tip = ((int)(t / 4.5f)) % NTIPS;
-    ui_panel(10, 178, 300, 40, UIC(0x101428, 200), UIC(0x404A78, 255));
-    ui_text_wrap(18, 182, 284, 0.4f, UIC(0xD0D8FF, 255), kTips[tip]);
-    if (done && fmodf(t, 1.0f) < 0.65f) ui_text(160, 222, 0.45f, UIC(0xFFD040, 255), AL_CENTER, "Press A or tap to continue");
-}
 
 // ------------------------------------------------------------------ title
 static int s_titleSel;
@@ -142,21 +26,12 @@ int title_update(bool hasSave)
     return hasSave ? withSave[pick] : noSave[pick];
 }
 
-void title_draw_top(float t)
-{
-    ui_grad(0, 0, 400, 70, UIC(0x000000, 150), UIC(0x000000, 0));
-    float wob = sinf(t * 1.6f) * 2.0f;
-    ui_text_shadow(200, 10 + wob, 1.4f, UIC(0xFFFFFF, 255), AL_CENTER, "OPEN CITY 3DS");
-    ui_text_shadow(200, 52, 0.55f, UIC(0xFFD060, 255), AL_CENTER, "a Port Vesper crime comedy");
-    if (fmodf(t, 1.2f) < 0.8f) ui_text_shadow(200, 214, 0.45f, UIC(0xFFFFFF, 230), AL_CENTER, "Choose an option on the touch screen");
-}
-
 void title_draw_bottom(bool hasSave, float t)
 {
     (void)t;
     ui_grad(0, 0, 320, 240, UIC(0x141830, 255), UIC(0x2A1450, 255));
-    static const char* withSave[4] = { "Continue", "New Game", "Options", "Credits" };
-    static const char* noSave[3] = { "New Game", "Options", "Credits" };
+    const char* withSave[4] = { S(STR_MENU_CONTINUE), S(STR_MENU_NEW), S(STR_MENU_OPTIONS), S(STR_MENU_CREDITS) };
+    const char* noSave[3] = { S(STR_MENU_NEW), S(STR_MENU_OPTIONS), S(STR_MENU_CREDITS) };
     int n = hasSave ? 4 : 3;
     for (int i = 0; i < n; i++) ui_button(60, 40 + i * 46, 200, 40, hasSave ? withSave[i] : noSave[i], i == s_titleSel);
     ui_text(160, 6, 0.42f, UIC(0x9AA0C8, 255), AL_CENTER, "D-pad + A, or tap");
@@ -293,6 +168,11 @@ static const char* kCredits[] = {
     "picasso shader assembler",
     "makerom (Project_CTR) & bannertool",
     "",
+    "FONTS (SIL Open Font License 1.1)",
+    "Bebas Neue - Dharma Type",
+    "Lato - Lukasz Dziedzic",
+    "Barlow Condensed - Jeremy Tribby",
+    "",
     "No copyrighted assets were used.",
     "All names, places and brands are fictional.",
     "",
@@ -315,7 +195,7 @@ bool credits_update(float dt)
 void credits_draw_top(float t)
 {
     (void)t;
-    ui_grad(0, 0, 400, 240, UIC(SKY_TOP, 255), UIC(0x0A0818, 255));
+    ui_grad(0, 0, 400, 240, UIC(0x2A1450, 255), UIC(0x0A0818, 255));
     if (s_ending && s_credT < 8.0f) {
         ui_text_shadow(200, 70, 1.1f, UIC(0xFFD060, 255), AL_CENTER, "THE END");
         ui_text_shadow(200, 116, 0.5f, UIC(0xFFFFFF, 255), AL_CENTER, "Pearl & Kestrel Shipping is open for business.");

@@ -6,3 +6,4 @@ build/
 *.cia
 *.map
 .DS_Store
+tools/fonts/preview/

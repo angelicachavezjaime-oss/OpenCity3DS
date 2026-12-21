@@ -44,6 +44,7 @@ void gfx3d_frame_prepare(const Cam* cam, const Env* env);   // before writing dy
 const Cam* gfx3d_cam(void);
 const Env* gfx3d_env(void);
 void gfx3d_eye_begin(int eye, float iod, float focus);      // inside C3D_FrameBegin/End
+void gfx3d_eye_begin_noclear(int eye, float iod, float focus); // keeps whatever is already in the target
 void gfx3d_draw_pool(int first, int count, V3 origin);
 void gfx3d_draw_dynamic(void);
 bool gfx3d_project(V3 world, float* sx, float* sy, float* depth);

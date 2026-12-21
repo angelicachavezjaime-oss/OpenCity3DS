@@ -21,7 +21,9 @@ typedef struct {
     u8  colorblind;                    // shapes + high-contrast markers
     u8  sprintToggle;                  // hold-to-toggle sprint
     u8  showFps;
-    u8  pad;
+    u8  textSize;                      // 0 small, 1 normal, 2 large
+    u8  skipIntro;                     // skip the studio/legal cards at boot
+    u8  pad[3];
     u32 bind[ACT_COUNT];
     u32 crc;
 } Config;

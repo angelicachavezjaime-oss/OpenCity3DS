@@ -1,16 +1,11 @@
-// screens.h - loading screen, title menu, character creator, credits.
+// screens.h - title menu, character creator, credits (boot/loading: intro.h).
 #pragma once
 #include <3ds.h>
 #include <stdbool.h>
 
-// loading
-void loading_draw_top(int eye, float slider, float progress, float t);
-void loading_draw_bottom(float progress, const char* step, float t, bool done);
-
 // title
 enum { TITLE_NONE, TITLE_CONTINUE, TITLE_NEW, TITLE_OPTIONS, TITLE_CREDITS };
 int  title_update(bool hasSave);
-void title_draw_top(float t);
 void title_draw_bottom(bool hasSave, float t);
 
 // character creator

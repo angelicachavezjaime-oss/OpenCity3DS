@@ -66,7 +66,7 @@ export LIBPATHS := $(foreach dir,$(LIBDIRS),-L$(dir)/lib)
 export APP_ICON := $(TOPDIR)/meta/icon.png
 export _3DSXFLAGS += --smdh=$(CURDIR)/$(TARGET).smdh
 
-.PHONY: $(BUILD) clean all cia meta
+.PHONY: $(BUILD) clean all cia meta fonts
 
 all: $(BUILD)
 
@@ -76,6 +76,11 @@ $(BUILD):
 
 meta:
 	python3 tools/gen_meta.py
+
+# Regenerate the bitmap fonts (needs: pip install pillow fonttools).
+# The generated source/ui/font_data.c is committed, so normal builds don't need this.
+fonts:
+	python3 tools/gen_fonts.py
 
 cia: $(BUILD)
 	$(BANNERTOOL) makebanner -i meta/banner.png -a meta/banner.wav -o $(BUILD)/banner.bnr

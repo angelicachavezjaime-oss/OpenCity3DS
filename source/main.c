@@ -32,13 +32,17 @@
 #include "ui/hud.h"
 #include "ui/menus.h"
 #include "ui/screens.h"
+#include "ui/text.h"
+#include "ui/intro.h"
+#include "ui/strings.h"
 
 #define POOL_VERTS (76 * 3600)
 #define STEP       (1.0f / 30.0f)
 
-enum { ST_LOADING, ST_TITLE, ST_CREATOR, ST_GAME, ST_CREDITS, ST_FATAL };
+enum { ST_BOOT, ST_LOADING, ST_TITLE, ST_CREATOR, ST_GAME, ST_CREDITS, ST_TEXTTEST, ST_FATAL };
 
-static int   s_state = ST_LOADING;
+static int   s_state = ST_BOOT;
+static float s_titleAge;
 static float s_appT;
 static bool  s_hasSave;
 static bool  s_isNew3ds;
@@ -46,13 +50,13 @@ static C3D_RenderTarget* s_bottom;
 static aptHookCookie s_hook;
 static volatile bool s_autoPause;
 static const char* s_fatal = "";
-static C3D_RenderTarget* s_topFallback;
+static C3D_RenderTarget* s_fallback[2];   // used before gfx3d exists (boot) and on fatal errors
 
 // loading
 static int   s_loadStep;
 static float s_loadProgress;
-static const char* s_loadText = "Waking up the GPU...";
 static bool  s_loadDone;
+static float s_loadDoneT;
 
 // performance / dynamic quality
 static float s_fps = 30, s_frameMs, s_updMs, s_cpuMs, s_graph[64];
@@ -145,6 +149,7 @@ static void go_title(void)
     g.rain = 0;
     g.weatherT = 0;
     s_hasSave = save_exists();
+    s_titleAge = 0;
     s_state = ST_TITLE;
     C3D_FrameRate(60.0f);
 }
@@ -226,6 +231,7 @@ static void game_frame_logic(float frameDt, float slider)
     switch (menus_request()) {
         case REQ_QUIT_TITLE: go_title(); break;
         case REQ_CREDITS_END: credits_reset(true); s_state = ST_CREDITS; C3D_FrameRate(60.0f); break;
+        case REQ_TEXTTEST: text_test_reset(); s_state = ST_TEXTTEST; C3D_FrameRate(60.0f); break;
         default: break;
     }
 }
@@ -234,30 +240,40 @@ static void game_frame_logic(float frameDt, float slider)
 static void loading_step(void)
 {
     switch (s_loadStep) {
-        case 0:
-            if (!gfx3d_init(POOL_VERTS)) { s_fatal = "Graphics init failed (not enough linear memory?)"; s_state = ST_FATAL; return; }
-            s_loadStep++; s_loadProgress = 0.05f; s_loadText = "Drawing up the map of Port Vesper...";
+        case 0:   // renderer
+            if (!gfx3d_init(POOL_VERTS)) {
+                s_fatal = "Graphics init failed (not enough linear memory?)";
+                LOGE("%s", s_fatal);
+                gfx3d_exit();
+                // recreate the 2D fallback targets so they are linked to the screens again
+                for (int i = 0; i < 2; i++) if (s_fallback[i]) { C3D_RenderTargetDelete(s_fallback[i]); s_fallback[i] = NULL; }
+                s_state = ST_FATAL;
+                return;
+            }
+            // the 3D targets now own the top-screen outputs: free the boot fallbacks (saves ~1 MB of VRAM)
+            for (int i = 0; i < 2; i++) if (s_fallback[i]) { C3D_RenderTargetDelete(s_fallback[i]); s_fallback[i] = NULL; }
+            s_loadStep++; s_loadProgress = 0.06f;
             break;
-        case 1:
+        case 1:   // fonts are already up; models + city tables
             city_init();
             models_init();
             side_init();
             mission_reset();
-            s_loadStep++; s_loadProgress = 0.08f; s_loadText = "Surveying 1,024 city lots...";
+            loading_set_3d_ready(true);
+            s_loadStep++; s_loadProgress = 0.10f;
             break;
-        case 2: {
+        case 2: { // city layout + collision
             int left = city_build_collision(64);
-            s_loadProgress = 0.08f + 0.27f * (1.0f - left / (float)(GRID * GRID));
-            if (left == 0) { s_loadStep++; s_loadText = "Recording honks, poofs and zaps..."; }
+            s_loadProgress = 0.10f + 0.26f * (1.0f - left / (float)(GRID * GRID));
+            if (left == 0) s_loadStep++;
         } break;
-        case 3: {
+        case 3: { // audio synthesis (sound effects were made before the boot sequence)
             int total = audio_build_total();
             int left = audio_build_step();
-            s_loadProgress = 0.35f + 0.35f * (1.0f - (float)left / (float)(total > 0 ? total : 1));
-            if (left > 0) s_loadText = audio_song_ready(SONG_TITLE) ? "Composing radio hits..." : "Recording honks, poofs and zaps...";
-            if (left == 0) { s_loadStep++; s_loadText = "Pouring asphalt..."; }
+            s_loadProgress = 0.36f + 0.36f * (1.0f - (float)left / (float)(total > 0 ? total : 1));
+            if (left == 0) s_loadStep++;
         } break;
-        case 4: {
+        case 4: { // stream the first chunks of the city
             static int built = 0;
             camera_orbit(kTitleCenter, 170.0f, 75.0f, 0.06f);
             camera_update(0.0f);
@@ -265,10 +281,10 @@ static void loading_step(void)
             camera_get(&cam);
             city_stream(cam.pos, 230.0f, 3);
             built += 3;
-            s_loadProgress = 0.70f + 0.25f * clampf(built / 48.0f, 0, 1);
-            if (built >= 48) { s_loadStep++; s_loadText = "Hiring pedestrians..."; }
+            s_loadProgress = 0.72f + 0.24f * clampf(built / 48.0f, 0, 1);
+            if (built >= 48) s_loadStep++;
         } break;
-        case 5:
+        case 5:   // actors / save check
             s_hasSave = save_exists();
             hud_reset();
             s_loadStep++;
@@ -278,6 +294,7 @@ static void loading_step(void)
             break;
         default: break;
     }
+    loading_set(s_loadProgress, clampi(s_loadStep, 0, 5), 6, s_loadDone);
 }
 
 // ------------------------------------------------------------------ rendering
@@ -347,6 +364,16 @@ static void render_frame(void)
         pv = &preview;
     }
     if (world) draw_world_scene(slider, s_state == ST_GAME, pv);
+    bool showcase = false;
+    if (s_state == ST_LOADING) {
+        Cam cam;
+        Env env;
+        if (loading_showcase_camera(&cam, &env)) {
+            gfx3d_frame_prepare(&cam, &env);
+            loading_draw_showcase();
+            showcase = true;
+        }
+    }
 
     C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
     ui_frame_begin();
@@ -354,14 +381,26 @@ static void render_frame(void)
         float iod = stereo ? (eye == 0 ? -slider / 3.0f : slider / 3.0f) : 0.0f;
         C3D_RenderTarget* top = gfx3d_target(eye);
         if (s_state == ST_FATAL || !top) {
-            if (!s_topFallback) s_topFallback = C2D_CreateScreenTarget(GFX_TOP, GFX_LEFT);
-            top = s_topFallback;
+            if (!s_fallback[eye]) s_fallback[eye] = C2D_CreateScreenTarget(GFX_TOP, eye ? GFX_RIGHT : GFX_LEFT);
+            top = s_fallback[eye];
             world = false;
-            if (eye > 0) break;
+            showcase = false;
+            if (!top) break;
         }
         if (world) {
             gfx3d_eye_begin(eye, iod, 5.0f);
             city_draw(s_drawDist, s_drawDist * 0.55f);
+            gfx3d_draw_dynamic();
+            ui_prepare();
+            C2D_SceneBegin(top);
+        } else if (showcase) {
+            // 2D backdrop first (no depth writes), then the 3D model on top, then the overlay
+            C3D_RenderTargetClear(top, C3D_CLEAR_ALL, 0x000000FF, 0);
+            ui_prepare();
+            C2D_SceneBegin(top);
+            loading_draw_background(eye, slider);
+            C2D_Flush();
+            gfx3d_eye_begin_noclear(eye, iod, 6.0f);
             gfx3d_draw_dynamic();
             ui_prepare();
             C2D_SceneBegin(top);
@@ -371,8 +410,10 @@ static void render_frame(void)
             C2D_SceneBegin(top);
         }
         switch (s_state) {
-            case ST_LOADING: loading_draw_top(eye, slider, s_loadProgress, s_appT); break;
-            case ST_TITLE:   title_draw_top(s_appT); break;
+            case ST_BOOT:    boot_draw_top(eye, slider); break;
+            case ST_LOADING: loading_draw_top(eye, slider); break;
+            case ST_TITLE:   title_logo_draw(s_titleAge, s_appT, eye, slider); break;
+            case ST_TEXTTEST: text_test_draw_top(eye, slider, s_appT); break;
             case ST_CREATOR: creator_draw_top(); break;
             case ST_GAME:    hud_draw_top(); menus_draw_top(); break;
             case ST_CREDITS: credits_draw_top(s_appT); break;
@@ -385,7 +426,9 @@ static void render_frame(void)
     C2D_TargetClear(s_bottom, UIC(0x000000, 255));
     C2D_SceneBegin(s_bottom);
     switch (s_state) {
-        case ST_LOADING: loading_draw_bottom(s_loadProgress, s_loadText, s_appT, s_loadDone); break;
+        case ST_BOOT:    boot_draw_bottom(); break;
+        case ST_LOADING: loading_draw_bottom(); break;
+        case ST_TEXTTEST: text_test_draw_bottom(s_appT); break;
         case ST_TITLE:
             if (menus_current() != MENU_NONE) menus_draw_bottom();
             else title_draw_bottom(s_hasSave, s_appT);
@@ -434,6 +477,11 @@ int main(int argc, char** argv)
     g.timeOfDay = 18.2f;
     g.radio = 1;
     s_drawDist = s_dynDraw = base_draw_dist();
+    strings_load("en");
+    if (audio_ok()) audio_build_step();     // sound effects for the boot sequence (~0.1 s)
+    boot_reset(cfg.skipIntro != 0);
+    loading_reset();
+    s_state = ST_BOOT;
     C3D_FrameRate(60.0f);
 
     u64 last = osGetTime();
@@ -455,11 +503,19 @@ int main(int argc, char** argv)
         u64 tUpd = svcGetSystemTick();
 
         switch (s_state) {
+            case ST_BOOT:
+                if (boot_update(frameDt)) { s_state = ST_LOADING; loading_reset(); }
+                break;
             case ST_LOADING:
                 if (!s_loadDone) loading_step();
-                else if ((in.down & (KEY_A | KEY_START)) || in.touchDown) go_title();
+                else { s_loadDoneT += frameDt; if (s_loadDoneT > 0.9f) go_title(); }
+                loading_update(frameDt);
+                break;
+            case ST_TEXTTEST:
+                if (!text_test_update()) { s_state = ST_GAME; C3D_FrameRate(30.0f); }
                 break;
             case ST_TITLE:
+                s_titleAge += frameDt;
                 camera_update(frameDt);
                 {
                     Cam c; camera_get(&c);

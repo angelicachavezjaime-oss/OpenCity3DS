@@ -164,6 +164,37 @@ static float f_pickup(float t, float u, float* s) { s[0] += hz(84 + (int)(u * 4)
 static float f_jump(float t, float u, float* s) { s[0] += (300 + 500 * u) / SR; return (1 - u) * pulse(s[0], 0.5f) * 0.7f; (void)t; }
 static float f_whoosh(float t, float u, float* s) { s[0] += (noise() - s[0]) * (0.1f + 0.3f * sinf(u * PI_F)); return sinf(u * PI_F) * s[0]; (void)t; }
 static float f_select(float t, float u, float* s) { s[0] += 1200.0f / SR; return (1 - u) * pulse(s[0], 0.5f) * 0.6f; (void)t; }
+// low cinematic swell: two detuned low sines + soft noise, slow rise and fall
+static float f_swell(float t, float u, float* s)
+{
+    s[0] += (55.0f + 25.0f * u) / SR;
+    s[1] += (82.5f + 30.0f * u) / SR;
+    s[2] += (noise() - s[2]) * 0.02f;
+    float env = sinf(u * PI_F) * sinf(u * PI_F);
+    return env * (0.55f * sinf(TAU_F * s[0]) + 0.35f * sinf(TAU_F * s[1]) + 0.6f * s[2]);
+    (void)t;
+}
+// soft UI click
+static float f_click(float t, float u, float* s)
+{
+    s[0] += 2400.0f / SR;
+    s[1] += (noise() - s[1]) * 0.5f;
+    float env = (1 - u) * (1 - u) * (1 - u);
+    return env * (0.5f * sinf(TAU_F * s[0]) + 0.5f * s[1]);
+    (void)t;
+}
+// title / mission stinger: punchy chord with a quick arpeggio and a tail
+static float f_stinger(float t, float u, float* s)
+{
+    static const int notes[3] = { 64, 67, 71 };
+    int k = t < 0.06f ? 0 : (t < 0.12f ? 1 : 2);
+    s[0] += hz(notes[k] + 12) / SR;
+    s[1] += hz(52) / SR;
+    s[2] += hz(59) / SR;
+    float hit = t < 0.08f ? noise() * (1 - t / 0.08f) * 0.6f : 0;
+    float env = powf(1 - u, 1.4f);
+    return env * (0.35f * pulse(s[0], 0.25f) + 0.35f * tri(s[1]) + 0.25f * tri(s[2])) + hit;
+}
 
 // ------------------------------------------------------------------ song renderer (resumable)
 typedef struct {
@@ -383,6 +414,9 @@ int audio_build_step(void)
         gen_sfx(SFX_JUMP, 0.15f, f_jump, 8000);
         gen_sfx(SFX_WHOOSH, 0.25f, f_whoosh, 15000);
         gen_sfx(SFX_SELECT, 0.05f, f_select, 7000);
+        gen_sfx(SFX_SWELL, 2.2f, f_swell, 15000);
+        gen_sfx(SFX_CLICK, 0.06f, f_click, 9000);
+        gen_sfx(SFX_STINGER, 1.1f, f_stinger, 11000);
         gen_loops();
         for (int i = 0; i < SFX_COUNT; i++)
             if (s_sfx[i].data) DSP_FlushDataCache(s_sfx[i].data, s_sfx[i].n * sizeof(s16));

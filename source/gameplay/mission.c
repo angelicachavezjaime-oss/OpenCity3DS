@@ -220,7 +220,7 @@ static bool exec(const MStep* st, float dt)
             return false;
         }
         case M_TITLE:
-            hud_big(st->s1, st->s2, 3.0f, g_missions[s_cur].color);
+            hud_mission_card(s_cur + 1, st->s1, g_missions[s_cur].giver, s_cur == g_missionCount - 1);
             return true;
         case M_SAY:
             if (first) hud_subtitle(st->s1, st->s2, st->v);

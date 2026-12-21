@@ -63,7 +63,8 @@ static void close_menu(void)
 // ------------------------------------------------------------------ settings
 enum {
     SET_MASTER, SET_MUSIC, SET_SFX, SET_SCHEME, SET_REMAP, SET_INVERT, SET_GYRO, SET_SPRINT, SET_DIFF,
-    SET_AIM, SET_SUBS, SET_QUALITY, SET_STEREO, SET_RADARTOP, SET_COLORBLIND, SET_FPS, SET_DEFAULTS, SET_COUNT
+    SET_AIM, SET_SUBS, SET_TEXTSIZE, SET_QUALITY, SET_STEREO, SET_RADARTOP, SET_COLORBLIND, SET_FPS, SET_SKIPINTRO,
+    SET_DEFAULTS, SET_COUNT
 };
 
 static void setting_change(int i, int dir)
@@ -84,6 +85,8 @@ static void setting_change(int i, int dir)
         case SET_DIFF:   cfg.difficulty = (u8)((cfg.difficulty + 3 + dir) % 3); g.difficulty = cfg.difficulty; break;
         case SET_AIM:    cfg.aimAssist = (u8)((cfg.aimAssist + 3 + dir) % 3); break;
         case SET_SUBS:   cfg.subtitleSize ^= 1; break;
+        case SET_TEXTSIZE: cfg.textSize = (u8)((cfg.textSize + 3 + dir) % 3); break;
+        case SET_SKIPINTRO: cfg.skipIntro ^= 1; break;
         case SET_QUALITY: cfg.quality = (u8)((cfg.quality + 3 + dir) % 3); break;
         case SET_STEREO: cfg.stereoReduce ^= 1; break;
         case SET_RADARTOP: cfg.minimapTop ^= 1; break;
@@ -128,6 +131,8 @@ void settings_draw(float x, float y, float w, int rows)
             case SET_DIFF: label = "Difficulty"; snprintf(v, sizeof v, "%s", diff[cfg.difficulty % 3]); break;
             case SET_AIM: label = "Aim assist"; snprintf(v, sizeof v, "%s", aim[cfg.aimAssist % 3]); break;
             case SET_SUBS: label = "Subtitles"; snprintf(v, sizeof v, "%s", cfg.subtitleSize ? "Large" : "Normal"); break;
+            case SET_TEXTSIZE: label = "Text size"; snprintf(v, sizeof v, "%s", cfg.textSize == 0 ? "Small" : cfg.textSize == 2 ? "Large" : "Normal"); break;
+            case SET_SKIPINTRO: label = "Skip intro at boot"; snprintf(v, sizeof v, "%s", onoff[cfg.skipIntro & 1]); break;
             case SET_QUALITY: label = "Graphics / traffic"; snprintf(v, sizeof v, "%s", qual[cfg.quality % 3]); break;
             case SET_STEREO: label = "3D: lower detail"; snprintf(v, sizeof v, "%s", onoff[cfg.stereoReduce & 1]); break;
             case SET_RADARTOP: label = "Radar on top screen"; snprintf(v, sizeof v, "%s", onoff[cfg.minimapTop & 1]); break;
@@ -595,7 +600,7 @@ static void ko_update(void)
 
 // ------------------------------------------------------------------ debug
 enum { DBG_GOD, DBG_FREECAM, DBG_TELE, DBG_SPAWN, DBG_HEAT_UP, DBG_HEAT_0, DBG_SKIP, DBG_CASH, DBG_WEAPONS,
-       DBG_TIME, DBG_WEATHER, DBG_FPS, DBG_NOPOLICE, DBG_CLOSE, DBG_COUNT };
+       DBG_TIME, DBG_WEATHER, DBG_FPS, DBG_NOPOLICE, DBG_TEXTLAB, DBG_CLOSE, DBG_COUNT };
 
 static void debug_update(void)
 {
@@ -633,6 +638,7 @@ static void debug_update(void)
         case DBG_WEATHER: sky_set_weather((g.weather + 1) % WX_COUNT); break;
         case DBG_FPS: cfg.showFps ^= 1; break;
         case DBG_NOPOLICE: g.noPolice = !g.noPolice; if (g.noPolice) wanted_clear(); break;
+        case DBG_TEXTLAB: close_menu(); s_req = REQ_TEXTTEST; break;
         case DBG_CLOSE: close_menu(); break;
     }
 }
@@ -660,6 +666,7 @@ static void debug_draw(void)
             case DBG_WEATHER: l = "Next weather"; snprintf(v, sizeof v, "%s", sky_weather_name(g.weather)); break;
             case DBG_FPS: l = "Profiler overlay"; snprintf(v, sizeof v, "%s", cfg.showFps ? "On" : "Off"); break;
             case DBG_NOPOLICE: l = "No police"; snprintf(v, sizeof v, "%s", g.noPolice ? "On" : "Off"); break;
+            case DBG_TEXTLAB: l = "Text lab (fonts & effects)"; break;
             case DBG_CLOSE: l = "Close"; break;
         }
         ui_list_row(&s_list, i, l, v);

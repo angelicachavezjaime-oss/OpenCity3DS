@@ -131,11 +131,18 @@ static void bind_buffer(const void* buf)
     s_bound = buf;
 }
 
-void gfx3d_eye_begin(int eye, float iod, float focus)
+static void eye_setup(int eye, float iod, float focus, bool clear);
+
+void gfx3d_eye_begin(int eye, float iod, float focus) { eye_setup(eye, iod, focus, true); }
+void gfx3d_eye_begin_noclear(int eye, float iod, float focus) { eye_setup(eye, iod, focus, false); }
+
+static void eye_setup(int eye, float iod, float focus, bool clear)
 {
     C3D_RenderTarget* t = s_top[eye & 1];
-    u32 clear = (s_env.sky << 8) | 0xFF;   // 0xRRGGBBAA
-    C3D_RenderTargetClear(t, C3D_CLEAR_ALL, clear, 0);
+    if (clear) {
+        u32 c = (s_env.sky << 8) | 0xFF;   // 0xRRGGBBAA
+        C3D_RenderTargetClear(t, C3D_CLEAR_ALL, c, 0);
+    }
     C3D_FrameDrawOn(t);
     bind_state();
 
