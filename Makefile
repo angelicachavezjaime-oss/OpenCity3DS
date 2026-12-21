@@ -29,7 +29,7 @@ MAKEROM         ?= $(if $(wildcard $(CURDIR)/.tools/makerom),$(CURDIR)/.tools/ma
 #---------------------------------------------------------------------------------
 ARCH     := -march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft
 
-CFLAGS   := -g -Wall -Wextra -Wno-unused-parameter -O2 -std=gnu99 \
+CFLAGS   := -g -Wall -Wextra -Wno-unused-parameter -O2 -std=gnu11 \
             -mword-relocations -ffunction-sections -fdata-sections $(ARCH)
 CFLAGS   += $(INCLUDE) -D__3DS__
 ASFLAGS  := -g $(ARCH)

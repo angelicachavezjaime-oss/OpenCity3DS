@@ -30,10 +30,30 @@ jobs:
           bannertool 2>&1 | head -n1 || true
 
       - name: Build .3dsx
-        run: make -j"$(nproc)"
+        shell: bash
+        run: |
+          set -o pipefail
+          make 2>&1 | tee build.log
 
       - name: Build .cia
-        run: make cia BANNERTOOL=/usr/local/bin/bannertool MAKEROM=/usr/local/bin/makerom
+        shell: bash
+        run: |
+          set -o pipefail
+          make cia BANNERTOOL=/usr/local/bin/bannertool MAKEROM=/usr/local/bin/makerom 2>&1 | tee cia.log
+
+      # Turns compiler/makerom errors into annotations, which are readable
+      # without signing in (raw logs need a GitHub login).
+      - name: Report build errors
+        if: failure()
+        shell: bash
+        run: |
+          for f in build.log cia.log; do
+            [ -f "$f" ] || continue
+            errs=$(grep -nE "error|Error|\*\*\*|undefined" "$f" | head -n 40 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+            [ -n "$errs" ] && echo "::error title=$f errors::$errs"
+            tailx=$(tail -n 30 "$f" | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+            echo "::warning title=$f tail::$tailx"
+          done
 
       - name: Upload build
         uses: actions/upload-artifact@v4
