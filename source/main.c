@@ -446,6 +446,7 @@ static void render_frame(void)
             ui_text(160, 200, 0.45f, UIC(0xFFD040, 255), AL_CENTER, "Press START to exit");
             break;
     }
+    text_diag_draw();
     C2D_Flush();
     C3D_FrameEnd(0);
 }

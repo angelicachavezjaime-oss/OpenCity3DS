@@ -67,6 +67,7 @@ const char* text_font_name(int font);
 void  text_set_size_option(int opt);   // 0 small, 1 normal, 2 large
 float text_size_mul(void);
 void  text_stats(int* glyphs, int* peak, int* sysPeak, int* fallbacks);
+void  text_diag_draw(void);           // temporary hardware diagnostic strip (bottom screen)
 
 // debug text test screen
 void  text_test_reset(void);

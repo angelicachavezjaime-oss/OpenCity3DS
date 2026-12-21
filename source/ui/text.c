@@ -67,14 +67,35 @@ static u32 utf8_next(const char** ps)
 }
 
 // ------------------------------------------------------------------ font loading
-static bool upload(C3D_Tex* t, const u8* rle, u32 len, int w, int h)
+// swizzle a top-down 8-bit coverage image into the PICA layout (8x8 tiles, Morton order
+// inside, rows bottom-up) and upload it as RGBA8 (all channels = coverage) or A8
+static bool upload_raw(C3D_Tex* t, const u8* lin, int w, int h, GPU_TEXCOLOR fmt)
 {
-    // RGBA8 with every channel = coverage: independent of channel order and of how
-    // the GPU expands alpha-only formats (an A8 atlas rendered as solid boxes on hardware)
-    if (!C3D_TexInit(t, (u16)w, (u16)h, GPU_RGBA8)) return false;
+    if (!C3D_TexInit(t, (u16)w, (u16)h, fmt)) return false;
+    for (int y = 0; y < h; y++) {
+        u32 my = (u32)(h - 1 - y);
+        u32 rowBase = (my >> 3) * (u32)(w >> 3) * 64u;
+        u32 iy = my & 7;
+        const u8* src = lin + (size_t)y * (size_t)w;
+        if (fmt == GPU_A8) {
+            u8* dst = (u8*)t->data;
+            for (int x = 0; x < w; x++) dst[rowBase + ((u32)x >> 3) * 64u + morton8((u32)x & 7, iy)] = src[x];
+        } else {
+            u32* dst = (u32*)t->data;
+            for (int x = 0; x < w; x++) dst[rowBase + ((u32)x >> 3) * 64u + morton8((u32)x & 7, iy)] = (u32)src[x] * 0x01010101u;
+        }
+    }
+    C3D_TexFlush(t);
+    C3D_TexSetFilter(t, GPU_LINEAR, GPU_LINEAR);
+    C3D_TexSetWrap(t, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
+    return true;
+}
+
+// RLE: c < 128 -> c+1 literal bytes; c >= 128 -> next byte repeated c-125 times
+static u8* rle_decode(const u8* rle, u32 len, int w, int h)
+{
     u8* lin = (u8*)malloc((size_t)w * (size_t)h);
-    if (!lin) { C3D_TexDelete(t); return false; }
-    // RLE: c < 128 -> c+1 literal bytes; c >= 128 -> next byte repeated c-125 times
+    if (!lin) return NULL;
     u32 i = 0, o = 0, total = (u32)w * (u32)h;
     while (i < len && o < total) {
         u32 c = rle[i++];
@@ -90,21 +111,17 @@ static bool upload(C3D_Tex* t, const u8* rle, u32 len, int w, int h)
             o += n;
         }
     }
-    if (o != total) { free(lin); C3D_TexDelete(t); return false; }
-    // swizzle into the PICA layout: 8x8 tiles, Morton order inside, rows bottom-up
-    u32* dst = (u32*)t->data;
-    for (int y = 0; y < h; y++) {
-        u32 my = (u32)(h - 1 - y);
-        u32 rowBase = (my >> 3) * (u32)(w >> 3) * 64u;
-        u32 iy = my & 7;
-        const u8* src = lin + (size_t)y * (size_t)w;
-        for (int x = 0; x < w; x++) dst[rowBase + ((u32)x >> 3) * 64u + morton8((u32)x & 7, iy)] = (u32)src[x] * 0x01010101u;
-    }
+    if (o != total) { free(lin); return NULL; }
+    return lin;
+}
+
+static bool upload(C3D_Tex* t, const u8* rle, u32 len, int w, int h)
+{
+    u8* lin = rle_decode(rle, len, w, h);
+    if (!lin) return false;
+    bool ok = upload_raw(t, lin, w, h, GPU_RGBA8);
     free(lin);
-    C3D_TexFlush(t);
-    C3D_TexSetFilter(t, GPU_LINEAR, GPU_LINEAR);
-    C3D_TexSetWrap(t, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
-    return true;
+    return ok;
 }
 
 static bool load_font(FontRt* f, const FontData* d)
@@ -895,4 +912,64 @@ void text_test_draw_bottom(float t)
                    .color2 = text_font_ok(f) ? UIC(0x80FF90, 255) : UIC(0xFF6060, 255), .flags = TX_NOSCALE, .reveal = -1, .alpha = 1, .depth = 0.5f },
                    "%-8s %s", g_fontData[f - 1].id, text_font_ok(f) ? "OK" : "FALLBACK");
     text_draw(10, 212, &st, "[L][R] page   [Y] font   [B] back");
+}
+
+// ------------------------------------------------------------------ hardware diagnostic strip
+// Six rows on the bottom screen, each marked by 1..6 white squares on the left, each drawing
+// the same letters through a different path, so one photo shows which path works.
+static C3D_Tex s_diagA8, s_diagChk;
+static bool s_diagInit, s_diagA8ok, s_diagChkOk;
+
+static void diag_init(void)
+{
+    s_diagInit = true;
+    const FontData* d = &g_fontData[FONT_UI - FONT_DISPLAY];
+    u8* lin = rle_decode(d->rle, d->rleLen, d->atlasW, d->atlasH);
+    if (lin) { s_diagA8ok = upload_raw(&s_diagA8, lin, d->atlasW, d->atlasH, GPU_A8); free(lin); }
+    static u8 chk[16 * 64];
+    for (int y = 0; y < 16; y++)
+        for (int x = 0; x < 64; x++) chk[y * 64 + x] = (((x >> 2) ^ (y >> 2)) & 1) ? 255 : 0;
+    s_diagChkOk = upload_raw(&s_diagChk, chk, 64, 16, GPU_RGBA8);
+    LOGI("text diag: A8 copy %s, checker %s", s_diagA8ok ? "ok" : "FAILED", s_diagChkOk ? "ok" : "FAILED");
+}
+
+void text_diag_draw(void)
+{
+    if (!s_diagInit) diag_init();
+    const u32 white = UIC(0xFFFFFF, 255);
+    C2D_DrawRectSolid(0, 128, 0.5f, 320, 112, UIC(0x400000, 255));
+    for (int r = 0; r < 6; r++) {
+        float y = 132 + r * 18;
+        for (int k = 0; k <= r; k++) C2D_DrawRectSolid(4 + k * 6, y + 5, 0.5f, 4, 4, white);
+    }
+    // crop of the UI atlas around the row holding 'A'
+    const FontRt* f = &s_font[FONT_UI];
+    Tex3DS_SubTexture crop = { 160, 16, 0.0f, 1.0f - 48.0f / 256.0f, 160.0f / 256.0f, 1.0f - 64.0f / 256.0f };
+    if (f->ok) {
+        C2D_Image img = { (C3D_Tex*)&f->tex, &crop };
+        C2D_DrawImageAt(img, 48, 132, 0.5f, NULL, 1.0f, 1.0f);                // 1: raw texture, no tint
+        C2D_ImageTint t;
+        C2D_PlainImageTint(&t, white, 1.0f);
+        C2D_DrawImageAt(img, 48, 150, 0.5f, &t, 1.0f, 1.0f);                  // 2: solid white tint
+        C2D_SetTintMode(C2D_TintMult);
+        C2D_PlainImageTint(&t, white, 1.0f);
+        C2D_DrawImageAt(img, 48, 168, 0.5f, &t, 1.0f, 1.0f);                  // 3: multiply tint
+        C2D_SetTintMode(C2D_TintSolid);
+    }
+    TextStyle st = text_style(FONT_UI, 14, white);
+    st.flags = TX_NOSCALE;
+    text_draw(48, 186, &st, "ABCabc123 engine");                              // 4: text engine
+    st.font = FONT_SYSTEM;
+    text_draw(48, 204, &st, "ABCabc123 system");                              // 5: system font
+    if (s_diagChkOk) {
+        Tex3DS_SubTexture full = { 64, 16, 0.0f, 1.0f, 1.0f, 0.0f };
+        C2D_Image ci = { &s_diagChk, &full };
+        C2D_DrawImageAt(ci, 48, 222, 0.5f, NULL, 1.0f, 1.0f);                 // 6: runtime checkerboard
+    }
+    if (s_diagA8ok) {
+        C2D_Image ai = { &s_diagA8, &crop };
+        C2D_ImageTint t;
+        C2D_PlainImageTint(&t, white, 1.0f);
+        C2D_DrawImageAt(ai, 150, 222, 0.5f, &t, 1.0f, 1.0f);                  // 6b: A8 copy, white tint
+    }
 }
