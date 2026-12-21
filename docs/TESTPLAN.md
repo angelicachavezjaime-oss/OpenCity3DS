@@ -131,3 +131,25 @@ If Luma shows an exception screen, press **A** to save a crash dump in `sdmc:/lu
 100. Take damage: a light chip on the health bar shows the loss, then drains. Below 30% health
      the screen edges pulse red. A new wanted star pops in. Switching weapons slides the name in.
 101. Log file: two `text probe` lines (start-up and after 3D) with pixel counts per path.
+
+## Map, places and GPS (M-A)
+102. SELECT opens the map with the whole island visible; the top screen is the map, the bottom has five tabs.
+103. Zoom steps 1-7 with L/R ease smoothly around the cursor; the map never shows past the island + margin.
+104. Pan with the Circle Pad, the D-pad and by dragging the INFO panel; a fling keeps gliding; dragging past the edge rubber-bands back.
+105. Open the map at spawn and at each of the four corners of the island: everything is reachable, nothing clipped.
+106. Every icon has a shape + letter; the selected one pulses; names appear at zoom 6-7.
+107. Move the cursor onto Threadline Outfitters: the panel shows open/closed + hours, prices, distance, walk/drive time.
+108. Waypoint draws a route on the map, phone map and radar; the HUD arrow turns correctly at the next corner; ETA counts down; going off-route reroutes after about a second; arriving clears it.
+109. Fast travel: locked until visited; blocked in a car, on a mission, while wanted; charges the fare; fades out and in.
+110. PLACES: search (keyboard), sort Nearest / A-Z / Type, the map follows the highlighted row; A selects.
+111. FILTER: hiding a category removes it from the map, radar and PLACES; fog of war darkens unvisited cells; settings persist after a restart.
+112. PINS: add 10 pins (the 11th is refused), rename, recolor, route to, delete; they survive a restart.
+113. 100+ markers: fill all pins and show tapes; the map overlay stays under 10 ms and the game at 30 FPS.
+114. Night, rain, 3D slider on, sleep/wake (lid) with the map open: no flicker, no crash, the map resumes.
+115. Swap: the map moves to the touch screen (tap icons, drag with momentum), details to the top; Options → Full map on persists.
+116. Walk up to a shop sign: "[A] name" appears; A opens its menu; every service does what its hint says; closed shops refuse politely.
+117. Drive into Patch & Go Auto and stop: the repair menu opens; repairing fixes the car.
+118. Bank: deposit, get knocked out (cash fine), withdraw: the banked money is still there. Save, reload: balance kept. Quit without saving: the deposit is undone.
+119. Buy the Maple Hollow Bungalow, save there, reload: you wake up at the bungalow.
+120. Debug overlay on the map (Show FPS): icons, tiles, queued tiles, texture KB, map ms.
+121. If the log says map565 and mapRGBA are 0, the map uses the vector fallback (blocks + roads) and still works.

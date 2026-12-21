@@ -302,6 +302,55 @@ static void layout_cell(int cx, int cz, Layout* L)
     }
 }
 
+// ------------------------------------------------------------------ map data
+void city_pier_box(float* x0, float* z0, float* x1, float* z1)
+{
+    *x0 = PIER_X0; *z0 = PIER_Z0; *x1 = PIER_X1; *z1 = PIER_Z1;
+}
+
+// Building footprints and ground features of one cell, from the same layout the 3D
+// city is built from, so the map always matches the world.
+int city_cell_footprints(int cx, int cz, MapRect* out, int max)
+{
+    int d = city_district(cx, cz);
+    if (d == D_SEA || d == D_CANAL || max <= 0) return 0;
+    Layout L;
+    layout_cell(cx, cz, &L);
+    float ox = cx * CELL, oz = cz * CELL;
+    int n = 0;
+    #define MR(X0, Z0, X1, Z1, K, C) do { if (n < max) { MapRect* m_ = &out[n++]; m_->x0 = ox + (X0); m_->z0 = oz + (Z0); \
+        m_->x1 = ox + (X1); m_->z1 = oz + (Z1); m_->kind = (u8)(K); m_->color = (C); } } while (0)
+    if (d == D_PARK) { MR(37, 15, 39, 61, MAPK_PATH, 0); MR(15, 37, 61, 39, MAPK_PATH, 0); }
+    if (d == D_SUBURBS)
+        for (int i = 0; i < 4; i++) {
+            float lz = (i & 2) ? 50.0f : 26.0f, x0 = (i & 1) ? 54.0f : 15.0f;
+            MR(x0, lz - 1.0f, x0 + 7.0f, lz + 1.0f, MAPK_PATH, 0);
+        }
+    for (int i = 0; i < L.n; i++) {
+        const Bld* b = &L.b[i];
+        int k;
+        u32 c = b->c1;
+        switch (b->kind) {
+            case K_POI:        k = MAPK_POI; c = L.poi >= 0 ? kPoi[L.poi].color : b->c1; break;
+            case K_POND:       k = MAPK_WATER; break;
+            case K_PARKING:    k = MAPK_PARKING; break;
+            case K_CONTAINERS: case K_SCRAP: case K_SCRAPWALL: k = MAPK_YARD; break;
+            case K_ROCK:       k = MAPK_GREEN; break;
+            case K_TANK:       k = MAPK_TANK; break;
+            case K_CRANE: case K_GAZEBO: case K_KIOSK: case K_LIFEGUARD: case K_CHIMNEY: k = MAPK_STRUCT; break;
+            default:           k = MAPK_BUILDING; break;
+        }
+        if (b->kind == K_SCRAPWALL) {   // just the wall ring, not a filled block
+            MR(b->x0, b->z0, b->x1, b->z0 + 1, k, c); MR(b->x0, b->z1 - 1, b->x1, b->z1, k, c);
+            MR(b->x0, b->z0, b->x0 + 1, b->z1, k, c); MR(b->x1 - 1, b->z0, b->x1, b->z1, k, c);
+            continue;
+        }
+        MR(b->x0, b->z0, b->x1, b->z1, k, c);
+    }
+    #undef MR
+    return n;
+}
+
 // ------------------------------------------------------------------ generation context
 typedef struct {
     MeshB* mb;            // NULL = collision only

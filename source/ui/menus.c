@@ -3,6 +3,8 @@
 #include "ui/ui2d.h"
 #include "ui/hud.h"
 #include "ui/minimap.h"
+#include "ui/mapscreen.h"
+#include "ui/placemenu.h"
 #include "ui/ease.h"
 #include "game.h"
 #include "engine/input.h"
@@ -16,6 +18,8 @@
 #include "ai/peds.h"
 #include "world/city.h"
 #include "world/sky.h"
+#include "world/places.h"
+#include "gameplay/gps.h"
 #include "render/camera.h"
 #include "audio/audio.h"
 #include <stdio.h>
@@ -24,7 +28,7 @@
 static int    s_menu = MENU_NONE, s_prevMenu = MENU_NONE, s_req = REQ_NONE;
 static int    s_tab;
 static UiList s_list, s_set;
-static float  s_zoom = 1.0f, s_panX, s_panZ;
+static float  s_dt = 1.0f / 30.0f;
 static int    s_remapWait = -1;
 static bool   s_remapArm, s_wantRemap;
 static int    s_teleIdx, s_spawnType;
@@ -50,7 +54,7 @@ void menus_open(int m)
     if (m == MENU_REMAP) s_prevMenu = s_menu;
     s_menu = m;
     memset(&s_list, 0, sizeof s_list);
-    if (m == MENU_MAP || (m == MENU_PHONE && s_tab == 0)) { s_panX = g.pl.pos.x; s_panZ = g.pl.pos.z; }
+    if (m == MENU_MAP) mapscreen_open(MS_INFO, false);
     if (m == MENU_CASINO) { s_hilo = 0; snprintf(s_hiloMsg, sizeof s_hiloMsg, "Pick a bet, then deal."); }
     if (m == MENU_RESULT) s_finalMission = mission_current() == g_missionCount - 1;
     if (m != MENU_NONE) {
@@ -58,6 +62,13 @@ void menus_open(int m)
         ui_fade_kick(2, 0.16f);
         if (m != MENU_REMAP) s_openAt = ui_time();
     }
+}
+
+void menus_open_place(int place)
+{
+    if (!place_get(place)) return;
+    placemenu_open(place);
+    menus_open(MENU_PLACE);
 }
 
 static void close_menu(void)
@@ -72,7 +83,7 @@ static void close_menu(void)
 enum {
     SET_MASTER, SET_MUSIC, SET_SFX, SET_SCHEME, SET_REMAP, SET_INVERT, SET_GYRO, SET_SPRINT, SET_DIFF,
     SET_AIM, SET_SUBS, SET_TEXTSIZE, SET_QUALITY, SET_STEREO, SET_RADARTOP, SET_COLORBLIND, SET_FPS, SET_SKIPINTRO,
-    SET_DEFAULTS, SET_COUNT
+    SET_MAPSIDE, SET_MAPFOG, SET_MAPTAPES, SET_DEFAULTS, SET_COUNT
 };
 
 static void setting_change(int i, int dir)
@@ -100,6 +111,9 @@ static void setting_change(int i, int dir)
         case SET_RADARTOP: cfg.minimapTop ^= 1; break;
         case SET_COLORBLIND: cfg.colorblind ^= 1; break;
         case SET_FPS:    cfg.showFps ^= 1; break;
+        case SET_MAPSIDE: cfg.mapOnBottom ^= 1; break;
+        case SET_MAPFOG:  cfg.fogOfWar ^= 1; break;
+        case SET_MAPTAPES: cfg.showCollectibles ^= 1; break;
         case SET_DEFAULTS:
             if (dir > 0) { config_defaults(); hud_msg(0x80FF80, "Settings restored to defaults."); }
             break;
@@ -146,6 +160,9 @@ void settings_draw(float x, float y, float w, int rows)
             case SET_RADARTOP: label = "Radar on top screen"; snprintf(v, sizeof v, "%s", onoff[cfg.minimapTop & 1]); break;
             case SET_COLORBLIND: label = "Colorblind markers"; snprintf(v, sizeof v, "%s", onoff[cfg.colorblind & 1]); break;
             case SET_FPS: label = "Show FPS / profiler"; snprintf(v, sizeof v, "%s", onoff[cfg.showFps & 1]); break;
+            case SET_MAPSIDE: label = "Full map on"; snprintf(v, sizeof v, "%s", cfg.mapOnBottom ? "Bottom screen" : "Top screen"); break;
+            case SET_MAPFOG: label = "Map fog of war"; snprintf(v, sizeof v, "%s", onoff[cfg.fogOfWar & 1]); break;
+            case SET_MAPTAPES: label = "Map shows hidden tapes"; snprintf(v, sizeof v, "%s", onoff[cfg.showCollectibles & 1]); break;
             case SET_DEFAULTS: label = "Restore defaults"; break;
         }
         ui_list_row(&s_set, i, label, v);
@@ -347,15 +364,10 @@ static void phone_update(void)
     if ((in.down & (KEY_B | KEY_START)) && s_tab != 4) { close_menu(); return; }
     if ((in.down & KEY_START) && s_tab == 4) { close_menu(); return; }
     switch (s_tab) {
-        case 0: {
-            s_panX -= in.sx * 400.0f / s_zoom * (1.0f / 30.0f);
-            s_panZ += in.sy * 400.0f / s_zoom * (1.0f / 30.0f);
-            if (touch_hit(276, 34, 40, 34)) s_zoom = minf(s_zoom * 2.0f, 8.0f);
-            if (touch_hit(276, 72, 40, 34)) s_zoom = maxf(s_zoom * 0.5f, 1.0f);
-            if (touch_hit(276, 110, 40, 34)) { s_panX = g.pl.pos.x; s_panZ = g.pl.pos.z; }
-            if (in.down & KEY_X) s_zoom = minf(s_zoom * 2.0f, 8.0f);
-            if (in.down & KEY_Y) s_zoom = maxf(s_zoom * 0.5f, 1.0f);
-        } break;
+        case 0:
+            mapscreen_phone_update(s_dt);
+            if ((in.down & KEY_A) || touch_hit(4, 200, 312, 22)) { menus_open(MENU_MAP); return; }
+            break;
         case 1: phone_jobs_update(); break;
         case 3: phone_radio(false); break;
         case 4:
@@ -368,22 +380,28 @@ static void phone_update(void)
     }
 }
 
-static void phone_draw(void)
+static void phone_tabs(void)
 {
-    ui_rect(0, 0, 320, 240, C_BG);
+    ui_rect(0, 0, 320, 30, C_BG);
     for (int i = 0; i < 6; i++) {
         bool on = i == s_tab;
         ui_panel(2 + i * 53, 2, 51, 26, on ? UIC(0x4A5C9A, 255) : UIC(0x232A44, 255), on ? C_GOLD : UIC(0x404A78, 255));
         ui_text(27 + i * 53, 8, 0.38f, on ? C_GOLD : C_TEXT, AL_CENTER, "%s", kTabs[i]);
     }
+}
+
+static void phone_draw(void)
+{
+    ui_rect(0, 0, 320, 240, C_BG);
     switch (s_tab) {
         case 0:
-            minimap_draw_full(4, 32, 268, 204, s_zoom, s_panX, s_panZ);
-            ui_button(276, 34, 40, 34, "+", false);
-            ui_button(276, 72, 40, 34, "-", false);
-            ui_button(276, 110, 40, 34, "Me", false);
-            ui_text(296, 150, 0.36f, C_DIM, AL_CENTER, "Pad pans");
-            ui_text(296, 164, 0.36f, C_DIM, AL_CENTER, "X/Y zoom");
+            mapscreen_phone_draw(4, 32, 312, 166);
+            // frame the preview (the map's tiles may overhang its box)
+            ui_rect(0, 28, 4, 172, C_BG);
+            ui_rect(316, 28, 4, 172, C_BG);
+            ui_rect(0, 198, 320, 42, C_BG);
+            ui_rect(0, 28, 320, 4, C_BG);
+            ui_button(4, 200, 312, 22, "Open the full map (A)   -   X/Y zoom", true);
             break;
         case 1: phone_jobs_draw(); break;
         case 2: phone_stats_draw(); break;
@@ -391,102 +409,11 @@ static void phone_draw(void)
         case 4: settings_draw(6, 34, 308, 8); break;
         case 5: phone_system(true); break;
     }
+    phone_tabs();      // after the content: the map preview can overhang its box
     ui_text(160, 226, 0.36f, C_DIM, AL_CENTER, "L/R switch tabs   B close");
 }
 
-// ------------------------------------------------------------------ shop / clinic / safehouse / casino
-typedef struct { const char* name; int price; int weapon; int ammo; } ShopItem;
-static const ShopItem kShop[] = {
-    { "Slugger Bat", 120, W_BAT, 0 },        { "Zap Baton", 260, W_BATON, 0 },
-    { "Splash Blaster (+60)", 180, W_BLASTER, 60 }, { "Blaster refill x60", 40, W_BLASTER, -60 },
-    { "Net Gun (+8)", 300, W_NETGUN, 8 },    { "Net refill x8", 60, W_NETGUN, -8 },
-    { "Confetti Launcher (+5)", 450, W_CONFETTI, 5 }, { "Confetti refill x5", 120, W_CONFETTI, -5 },
-    { "Snack bar (+40 health)", 15, -1, 0 }, { "Leave", 0, -2, 0 },
-};
-#define SHOP_N ((int)(sizeof kShop / sizeof kShop[0]))
-
-static void shop_update(void)
-{
-    s_list.count = SHOP_N;
-    int a = ui_list_input(&s_list);
-    if (in.down & KEY_B) { close_menu(); return; }
-    if (a < 0) return;
-    const ShopItem* it = &kShop[a];
-    if (it->weapon == -2) { close_menu(); return; }
-    bool refill = it->ammo < 0;
-    if (refill && !(g.pl.owned & (1u << it->weapon))) { hud_msg(0xFFB060, "Buy the %s first.", weapon_def(it->weapon)->name); return; }
-    if (!refill && it->weapon >= 0 && (g.pl.owned & (1u << it->weapon)) && !weapon_def(it->weapon)->ranged) { hud_msg(0xFFB060, "You already own that."); return; }
-    if (g.pl.cash < it->price) { hud_msg(0xFF6060, "Not enough cash."); audio_sfx(SFX_FAIL, 0.6f, 0); return; }
-    game_add_cash(-it->price, true);
-    audio_sfx(SFX_COIN, 1.0f, 0);
-    if (it->weapon == -1) player_heal(40);
-    else player_give_weapon(it->weapon, refill ? -it->ammo : it->ammo);
-}
-
-static void shop_draw(void)
-{
-    ui_rect(0, 0, 320, 240, C_BG);
-    ui_text(160, 4, 0.6f, UIC(0xFF60C0, 255), AL_CENTER, "Vesper Mart");
-    ui_text(160, 24, 0.38f, C_DIM, AL_CENTER, "\"Gadgets, gear and questionable toys.\"   Cash: $%ld", (long)g.pl.cash);
-    ui_list_setup(&s_list, SHOP_N, 6, 42, 308, 19, 9);
-    char v[24];
-    for (int i = s_list.top; i < s_list.top + 9 && i < SHOP_N; i++) {
-        const ShopItem* it = &kShop[i];
-        v[0] = 0;
-        if (it->weapon >= 0 && it->ammo >= 0 && (g.pl.owned & (1u << it->weapon)) && !weapon_def(it->weapon)->ranged) snprintf(v, sizeof v, "Owned");
-        else if (it->price > 0) snprintf(v, sizeof v, "$%d", it->price);
-        ui_list_row(&s_list, i, it->name, v);
-    }
-    if (s_list.sel >= 0 && s_list.sel < SHOP_N && kShop[s_list.sel].weapon >= 0)
-        ui_text(160, 218, 0.38f, C_DIM, AL_CENTER, "%s", weapon_def(kShop[s_list.sel].weapon)->desc);
-}
-
-static void clinic_update(void)
-{
-    if (touch_hit(40, 120, 110, 50) || (in.down & KEY_A)) {
-        if (g.pl.hp >= g.pl.maxHp) hud_msg(0x80FF80, "You're already in great shape!");
-        else if (g.pl.cash < 50) hud_msg(0xFF6060, "That'll be $50. Come back with cash.");
-        else { game_add_cash(-50, true); g.pl.hp = g.pl.maxHp; audio_sfx(SFX_PASS, 0.6f, 0); hud_msg(0x80FF80, "All patched up!"); }
-        close_menu();
-    }
-    if (touch_hit(170, 120, 110, 50) || (in.down & KEY_B)) close_menu();
-}
-
-static void clinic_draw(void)
-{
-    ui_rect(0, 0, 320, 240, C_BG);
-    ui_text(160, 20, 0.6f, UIC(0x60FF90, 255), AL_CENTER, "Sunny Side Clinic");
-    ui_text(160, 56, 0.45f, C_TEXT, AL_CENTER, "Health %d / %d", (int)g.pl.hp, (int)g.pl.maxHp);
-    ui_text(160, 80, 0.42f, C_DIM, AL_CENTER, "Full patch-up: $50");
-    ui_button(40, 120, 110, 50, "Patch up (A)", true);
-    ui_button(170, 120, 110, 50, "Leave (B)", false);
-}
-
-static void safehouse_update(void)
-{
-    s_list.count = 3;
-    int a = ui_list_input(&s_list);
-    if (in.down & KEY_B) { close_menu(); return; }
-    if (a == 0) {
-        if (mission_active()) hud_msg(0xFFB060, "Finish your mission first.");
-        else { g.pl.hp = g.pl.maxHp; game_save(); hud_big("GAME SAVED", "Kestrel Nest, sweet Kestrel Nest.", 2.0f, 0x50E0FF); close_menu(); }
-    } else if (a == 1) {
-        if (mission_active()) hud_msg(0xFFB060, "No naps during missions.");
-        else { g.timeOfDay = 8.0f; g.pl.hp = g.pl.maxHp; wanted_clear(); hud_big("GOOD MORNING", "08:00 - rested and ready.", 2.0f, 0x50E0FF); close_menu(); }
-    } else if (a == 2) close_menu();
-}
-
-static void safehouse_draw(void)
-{
-    static const char* items[3] = { "Save game (full heal)", "Sleep until 8:00", "Leave" };
-    ui_rect(0, 0, 320, 240, C_BG);
-    ui_text(160, 10, 0.6f, UIC(0x50E0FF, 255), AL_CENTER, "The Kestrel Nest");
-    ui_text(160, 32, 0.38f, C_DIM, AL_CENTER, "Tip: stop a car in the safehouse marker to store it in the garage.");
-    ui_list_setup(&s_list, 3, 30, 70, 260, 34, 3);
-    for (int i = 0; i < 3; i++) ui_list_row(&s_list, i, items[i], "");
-    if (g.garageVeh != 0xFF) ui_text(160, 190, 0.4f, C_TEXT, AL_CENTER, "In the garage: %s %s", veh_def(g.garageVeh)->brand, veh_def(g.garageVeh)->model);
-}
-
+// ------------------------------------------------------------------ casino
 static void casino_update(void)
 {
     if (in.down & KEY_B) { close_menu(); return; }
@@ -685,23 +612,20 @@ static void debug_draw(void)
 // ------------------------------------------------------------------ dispatch
 void menus_update(float dt)
 {
-    (void)dt;
+    s_dt = dt;
     switch (s_menu) {
         case MENU_PHONE: phone_update(); break;
         case MENU_MAP:
-            s_panX -= in.sx * 400.0f / s_zoom * (1.0f / 30.0f);
-            s_panZ += in.sy * 400.0f / s_zoom * (1.0f / 30.0f);
-            if (in.down & KEY_X) s_zoom = minf(s_zoom * 2.0f, 8.0f);
-            if (in.down & KEY_Y) s_zoom = maxf(s_zoom * 0.5f, 1.0f);
-            if (touch_hit(276, 34, 40, 34)) s_zoom = minf(s_zoom * 2.0f, 8.0f);
-            if (touch_hit(276, 72, 40, 34)) s_zoom = maxf(s_zoom * 0.5f, 1.0f);
-            if (touch_hit(276, 110, 40, 34)) { s_panX = g.pl.pos.x; s_panZ = g.pl.pos.z; }
-            if (in.down & (KEY_B | KEY_SELECT | KEY_START)) close_menu();
+            if (!mapscreen_update(dt)) close_menu();
+            break;
+        case MENU_PLACE:
+            if (!placemenu_update(dt)) {
+                bool travel = placemenu_wants_map();
+                close_menu();
+                if (travel) { menus_open(MENU_MAP); mapscreen_open(MS_PLACES, true); }
+            }
             break;
         case MENU_WEAPONS: weapons_update(); break;
-        case MENU_SHOP: shop_update(); break;
-        case MENU_CLINIC: clinic_update(); break;
-        case MENU_SAFEHOUSE: safehouse_update(); break;
         case MENU_CASINO: casino_update(); break;
         case MENU_RESULT: result_update(); break;
         case MENU_FAILED: failed_update(); break;
@@ -721,18 +645,9 @@ void menus_draw_bottom(void)
 {
     switch (s_menu) {
         case MENU_PHONE: phone_draw(); break;
-        case MENU_MAP:
-            ui_rect(0, 0, 320, 240, C_BG);
-            minimap_draw_full(4, 4, 268, 232, s_zoom, s_panX, s_panZ);
-            ui_button(276, 34, 40, 34, "+", false);
-            ui_button(276, 72, 40, 34, "-", false);
-            ui_button(276, 110, 40, 34, "Me", false);
-            minimap_draw_legend(274, 150);
-            break;
+        case MENU_MAP: mapscreen_draw_bottom(); break;
+        case MENU_PLACE: placemenu_draw_bottom(); break;
         case MENU_WEAPONS: weapons_draw(); break;
-        case MENU_SHOP: shop_draw(); break;
-        case MENU_CLINIC: clinic_draw(); break;
-        case MENU_SAFEHOUSE: safehouse_draw(); break;
         case MENU_CASINO: casino_draw(); break;
         case MENU_RESULT:
             ui_rect(0, 0, 320, 240, C_BG);
@@ -786,6 +701,9 @@ void menus_draw_top(void)
     float rise = (1.0f - k) * 14.0f;
     u8 ta = (u8)(255.0f * k);
     switch (s_menu) {
+        case MENU_MAP:
+            mapscreen_draw_top();
+            break;
         case MENU_RESULT:
             s_lastDim = 110;
             ui_dim(400, 240, (u8)(110 * k));
@@ -808,8 +726,8 @@ void menus_draw_top(void)
             s_lastDim = 90;
             ui_dim(400, 240, (u8)(90 * k));
             ui_text_shadow(200, 104 + rise, 0.9f, UIC(0xFFFFFF, ta), AL_CENTER, "%s",
-                           s_menu == MENU_PHONE ? "PAUSED" : s_menu == MENU_SHOP ? "Vesper Mart" : s_menu == MENU_CASINO ? "The Lucky Lobster" :
-                           s_menu == MENU_DEBUG ? "DEBUG" : s_menu == MENU_MAP ? "Port Vesper" : "");
+                           s_menu == MENU_PHONE ? "PAUSED" : s_menu == MENU_PLACE ? placemenu_title() : s_menu == MENU_CASINO ? "The Lucky Lobster" :
+                           s_menu == MENU_DEBUG ? "DEBUG" : "");
             break;
     }
 }

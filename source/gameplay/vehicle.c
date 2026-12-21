@@ -64,6 +64,7 @@ float vehicle_top_speed(const Vehicle* v)
 {
     float top = veh_def(v->type)->topSpeed;
     if (v->playerIn) top *= 1.0f + g.pl.skills[SK_DRIVE] * 0.0012f;
+    if (v->tuned) top *= 1.08f;
     if (v->ai == AI_POLICE) top *= 0.85f + 0.12f * g.difficulty;
     return top;
 }

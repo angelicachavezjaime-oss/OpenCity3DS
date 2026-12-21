@@ -7,6 +7,9 @@
 #include "gameplay/side.h"
 #include "render/camera.h"
 #include "engine/config.h"
+#include "world/places.h"
+#include "gameplay/gps.h"
+#include "ui/mapview.h"
 
 typedef struct {
     float sx, sy;          // screen center
@@ -118,13 +121,62 @@ static void draw_world(const Xf* m, float range)
     }
 }
 
+static void draw_route(const Xf* m)
+{
+    V3 pts[96];
+    int n = gps_points(pts, 96);
+    if (n < 2) return;
+    u32 col = gps_color();
+    for (int pass = 0; pass < 2; pass++) {
+        float th = pass == 0 ? 4.5f : 2.5f;
+        u32 c = pass == 0 ? UIC(0x14182A, 200) : UIC(col, 255);
+        float px = 0, py = 0;
+        for (int i = 0; i < n; i++) {
+            float x, y;
+            xf(m, pts[i].x, pts[i].z, &x, &y);
+            if (i > 0) {
+                // clip each segment to the radar square (Liang-Barsky)
+                float x0 = px, y0 = py, dx = x - px, dy = y - py, t0 = 0, t1 = 1;
+                float pq[4][2] = { { -dx, x0 - m->x0 }, { dx, m->x1 - x0 }, { -dy, y0 - m->y0 }, { dy, m->y1 - y0 } };
+                bool vis = true;
+                for (int k = 0; k < 4 && vis; k++) {
+                    float pp = pq[k][0], q = pq[k][1];
+                    if (fabsf(pp) < 1e-6f) { if (q < 0) vis = false; continue; }
+                    float t = q / pp;
+                    if (pp < 0) { if (t > t1) vis = false; else if (t > t0) t0 = t; }
+                    else { if (t < t0) vis = false; else if (t < t1) t1 = t; }
+                }
+                if (vis) ui_line(x0 + dx * t0, y0 + dy * t0, x0 + dx * t1, y0 + dy * t1, th, c);
+            }
+            px = x; py = y;
+        }
+    }
+    float dx, dy;
+    V3 d = gps_dest();
+    xf(m, d.x, d.z, &dx, &dy);
+    if (!in_rect(m, dx, dy)) clamp_edge(m, &dx, &dy);
+    mapview_icon(dx, dy, 4.0f, SH_FLAG, col, 0);
+}
+
 static void draw_blips(const Xf* m, bool full)
 {
     float r = full ? 3.0f : 3.5f;
-    // points of interest
-    for (int i = 0; i < POI_COUNT; i++) {
-        const PoiDef* p = city_poi(i);
-        blip(m, city_poi_door(i), UIC(p->sign, 255), r, false, i == POI_SAFEHOUSE ? 2 : 0);
+    draw_route(m);
+    // places from the shared database (same filters as the full map; street furniture only close up)
+    for (int i = 0; i < places_count(); i++) {
+        const Place* p = place_get(i);
+        if (!place_visible(i)) continue;
+        const CategoryDef* c = place_cat(p->cat);
+        if (c->minor && m->s > 1.6f) continue;
+        if (p->cat == PC_MISSION) continue;     // drawn below as the mission marker
+        float x, y;
+        xf(m, p->pos.x, p->pos.z, &x, &y);
+        bool pinned = p->cat == PC_MARKER;
+        if (!in_rect(m, x, y)) {
+            if (!pinned) continue;
+            clamp_edge(m, &x, &y);
+        }
+        mapview_icon(x, y, c->minor ? 2.6f : 3.4f, c->shape, place_color(i), 0);
     }
     // police
     bool ph = fmodf(g.time, 0.5f) < 0.25f;
@@ -183,34 +235,4 @@ void minimap_draw_radar(float cx, float cy, float half, float s, bool rotate)
         ui_circle(nx, ny, 6, UIC(0x101428, 230));
         ui_text(nx, ny - 7, 0.38f, UIC(0xFFFFFF, 255), AL_CENTER, "N");
     }
-}
-
-void minimap_draw_full(float x, float y, float w, float h, float zoom, float panX, float panZ)
-{
-    Xf m;
-    m.sx = x + w * 0.5f; m.sy = y + h * 0.5f;
-    m.x0 = x; m.y0 = y; m.x1 = x + w; m.y1 = y + h;
-    m.s = (WORLD_MAX / h) / zoom;
-    m.c = v3(panX, 0, panZ);
-    m.rot = false;
-    draw_world(&m, (w > h ? w : h) * m.s);
-    // uncollected tapes are a secret; collected ones show as pink dots
-    for (int i = 0; i < NUM_TAPES; i++) if (side_tape_taken(i)) blip(&m, side_tape_pos(i), UIC(0xFF70C0, 255), 1.5f, false, 0);
-    draw_blips(&m, true);
-}
-
-void minimap_draw_legend(float x, float y)
-{
-    static const struct { int poi; const char* label; } L[] = {
-        { POI_SAFEHOUSE, "Safehouse" }, { POI_MART, "Vesper Mart" }, { POI_SPRAY, "Spray Away" },
-        { POI_CLINIC, "Clinic" }, { POI_CASINO, "Casino" }, { POI_RACE, "Street race" },
-    };
-    for (unsigned i = 0; i < sizeof L / sizeof L[0]; i++) {
-        float yy = y + i * 14.0f;
-        ui_rect(x, yy + 3, 7, 7, UIC(city_poi(L[i].poi)->sign, 255));
-        ui_text(x + 11, yy - 1, 0.38f, UIC(0xD0D4F0, 255), AL_LEFT, "%s", L[i].label);
-    }
-    float yy = y + 6 * 14.0f;
-    ui_circle(x + 3.5f, yy + 6.5f, 4, UIC(0xFFD040, 255));
-    ui_text(x + 11, yy - 1, 0.38f, UIC(0xD0D4F0, 255), AL_LEFT, "Story mission");
 }

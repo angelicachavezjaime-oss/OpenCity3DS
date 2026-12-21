@@ -76,6 +76,12 @@ V3   city_poi_door(int id);
 int  city_poi_at(V3 p, float radius);    // -1 if none
 V3   city_pier_end(void);
 
+// ---- map data (what the 2D map is baked from) ----
+enum { MAPK_BUILDING, MAPK_POI, MAPK_WATER, MAPK_PARKING, MAPK_YARD, MAPK_PATH, MAPK_GREEN, MAPK_STRUCT, MAPK_TANK };
+typedef struct { float x0, z0, x1, z1; u8 kind; u32 color; } MapRect;   // world coordinates
+int  city_cell_footprints(int cx, int cz, MapRect* out, int max);
+void city_pier_box(float* x0, float* z0, float* x1, float* z1);
+
 // ---- streaming / rendering ----
 void city_stream(V3 center, float radius, int budget);
 void city_draw(float drawDist, float lodDist);

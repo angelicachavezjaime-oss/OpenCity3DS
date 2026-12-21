@@ -14,5 +14,7 @@ void camera_impulse(float down);       // kick the vertical spring (landings, bu
 void camera_recenter(void);
 void camera_cinematic(V3 pos, V3 target, float seconds);
 void camera_orbit(V3 center, float radius, float height, float speed);  // title flyover
+void camera_tour(float seconds);       // helicopter loop over the city, then back to the player
+bool camera_touring(void);
 int  camera_mode(void);
 float camera_yaw(void);      // horizontal look direction (for movement relative to camera)

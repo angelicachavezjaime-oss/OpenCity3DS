@@ -76,6 +76,7 @@ void  text_probe_prepare(void);        // outside frames: allocates the test tar
 void  text_probe_draw(void);           // inside a frame, after ui_prepare()
 void  text_probe_collect(void);        // after C3D_FrameEnd() of that frame
 bool  text_probe_wanted(void);         // true until the after-3D probe has run
+bool  text_probe_tex_ok(int gpuTexColor); // a plain GPU_RGB565 / GPU_RGBA8 texture really draws (map tiles)
 void  text_diag_draw(void);            // diagnostic strip (only when no path works, or L+R+Y)
 
 // debug text test screen

@@ -35,6 +35,10 @@
 #include "ui/text.h"
 #include "ui/intro.h"
 #include "ui/strings.h"
+#include "ui/maptiles.h"
+#include "ui/mapscreen.h"
+#include "world/places.h"
+#include "gameplay/gps.h"
 
 #define POOL_VERTS (76 * 3600)
 #define STEP       (1.0f / 30.0f)
@@ -127,6 +131,7 @@ static void enter_game(void)
         int vi = vehicle_spawn(g.garageVeh, v3(d.x - 10.5f, 0, d.z - 8.0f), 0.0f, AI_PARKED);
         if (vi >= 0) { g.veh[vi].mission = true; g.veh[vi].hasDriver = false; }
     }
+    places_refresh();
     // stream the neighborhood before the first frame
     city_stream(g.pl.pos, s_drawDist + 64.0f, 64);
     s_state = ST_GAME;
@@ -171,6 +176,8 @@ static void game_step(float dt, float slider)
     wanted_update(dt);
     mission_update(dt);
     side_update(dt);
+    places_update(dt);
+    gps_update(dt);
     particles_update(dt);
     sky_update(dt);
     hud_update(dt);
@@ -187,6 +194,14 @@ static void update_music(void)
 
 static void game_frame_logic(float frameDt, float slider)
 {
+    // fast travel: fade out, move, fade back in
+    if (gps_travel_update(frameDt)) gps_travel_arrive(s_drawDist + 64.0f);
+    // the helicopter tour: B or START skips it, otherwise the player just enjoys the view
+    if (camera_touring()) {
+        if (in.down & (KEY_B | KEY_START)) camera_tour(0.01f);
+        in.sx = in.sy = in.smag = 0;
+        in.down = in.held = in.up = 0;
+    }
     // menus that open themselves
     if (s_autoPause && menus_current() == MENU_NONE) menus_open(MENU_PHONE);
     s_autoPause = false;
@@ -201,19 +216,25 @@ static void game_frame_logic(float frameDt, float slider)
         else if (act_down(ACT_MAP)) menus_open(MENU_MAP);
         else {
             int poi = side_poi_request();
+            int pr = places_request();
             switch (poi) {
-                case POI_MART:      menus_open(MENU_SHOP); break;
-                case POI_CLINIC:    menus_open(MENU_CLINIC); break;
-                case POI_CASINO:    menus_open(MENU_CASINO); break;
-                case POI_SAFEHOUSE: menus_open(MENU_SAFEHOUSE); break;
-                case -1: break;
-                default: hud_msg(city_poi(poi)->sign, "%s: %s", city_poi(poi)->name, city_poi(poi)->blurb); break;
+                case POI_CASINO: menus_open(MENU_CASINO); break;
+                case -1:
+                    if (pr >= 0) menus_open_place(pr);
+                    break;
+                default: {
+                    int pi = places_for_poi(poi);
+                    if (pi >= 0) menus_open_place(pi);
+                    else hud_msg(city_poi(poi)->sign, "%s: %s", city_poi(poi)->name, city_poi(poi)->blurb);
+                } break;
             }
         }
     }
     if (menus_current() != MENU_NONE) {
         menus_update(frameDt);
         audio_engine(false, 0);
+    } else if (gps_traveling()) {
+        audio_engine(false, 0);       // the screen is fading out for fast travel: hold still
     } else {
         // Advance the world by exactly this frame's duration, in 1-3 equal steps. (A fixed
         // 1/30 s step against a frame clock of 33/34 ms gave 0 steps on some frames and 2 on
@@ -291,6 +312,10 @@ static void loading_step(void)
         case 5:   // actors / save check
             s_hasSave = save_exists();
             hud_reset();
+            // the map: baked from the city now that the self-test knows which textures draw
+            maptiles_init();
+            maptiles_bake_base();
+            places_init();
             s_loadStep++;
             s_loadProgress = 1.0f;
             s_loadDone = true;
@@ -319,6 +344,7 @@ static void draw_world_scene(float slider, bool withEntities, const PersonPose* 
         combat_draw();
         mission_draw();
         side_draw();
+        places_draw();
         particles_draw();
         // police helicopter searchlight at night
         if (sky_is_night()) {
@@ -350,6 +376,9 @@ static void render_frame(void)
     bool stereo = slider > 0.01f;
     int eyes = stereo ? 2 : 1;
     bool world = s_state == ST_TITLE || s_state == ST_GAME || s_state == ST_CREATOR;
+    // the full map covers the whole top screen: skip the 3D city underneath it
+    bool mapTop = s_state == ST_GAME && menus_current() == MENU_MAP && mapscreen_covers_top();
+    if (mapTop) world = false;
 
     PersonPose preview;
     const PersonPose* pv = NULL;
@@ -423,12 +452,13 @@ static void render_frame(void)
             case ST_TITLE:   title_logo_draw(s_titleAge, s_appT, eye, slider); break;
             case ST_TEXTTEST: text_test_draw_top(eye, slider, s_appT); break;
             case ST_CREATOR: creator_draw_top(); break;
-            case ST_GAME:    hud_draw_top(); menus_draw_top(); break;
+            case ST_GAME:    if (!mapTop) hud_draw_top(); menus_draw_top(); break;
             case ST_CREDITS: credits_draw_top(s_appT); break;
             case ST_FATAL:   ui_text(200, 100, 0.6f, UIC(0xFF6060, 255), AL_CENTER, "Something went wrong"); break;
         }
         draw_profiler();
         ui_fade_draw(0, 400, 240);
+        if (gps_travel_veil() > 0.002f) ui_rect(0, 0, 400, 240, UIC(0x000000, (u8)(255.0f * gps_travel_veil())));
         C2D_Flush();
     }
     ui_prepare();
@@ -454,6 +484,7 @@ static void render_frame(void)
             break;
     }
     ui_fade_draw(1, 320, 240);
+    if (gps_travel_veil() > 0.002f) ui_rect(0, 0, 320, 240, UIC(0x000000, (u8)(255.0f * gps_travel_veil())));
     text_diag_draw();
     C2D_Flush();
     C3D_FrameEnd(0);
@@ -490,6 +521,7 @@ int main(int argc, char** argv)
     config_load();
     audio_init();
     config_apply();
+    places_load();
     save_init();
     memset(&g, 0, sizeof g);
     g.rng = rng_seeded(0xC17E5u);
@@ -614,6 +646,7 @@ int main(int argc, char** argv)
 done:
     LOGI("shutting down");
     save_exit();
+    maptiles_exit();
     config_save();
     aptUnhook(&s_hook);
     audio_exit();

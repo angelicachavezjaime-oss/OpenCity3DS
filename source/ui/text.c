@@ -923,7 +923,7 @@ void text_test_draw_bottom(float t)
 // texture; the pixels are copied back and counted, and the first way that really
 // produced visible pixels is used. It runs once at start-up and once more right after
 // the first 3D frame (where the GPU state matches gameplay). Results go to the log.
-enum { PR_RECT, PR_SOLID, PR_MULT, PR_A8, PR_SYS, PR_COUNT };
+enum { PR_RECT, PR_SOLID, PR_MULT, PR_A8, PR_SYS, PR_565, PR_RAW, PR_COUNT };
 static const char* const kModeName[TM_COUNT] = { "rgba8 solid tint", "rgba8 multiply tint", "a8 solid tint", "system font" };
 #define PROBE_SZ    64
 #define PROBE_BYTES (PROBE_SZ * PROBE_SZ * 4)
@@ -931,6 +931,9 @@ static const char* const kModeName[TM_COUNT] = { "rgba8 solid tint", "rgba8 mult
 static C3D_Tex s_diagA8, s_diagChk;     // UI atlas as A8, and a runtime checkerboard
 static bool s_diagInit, s_diagA8ok, s_diagChkOk;
 static C3D_Tex s_probeTex[PR_COUNT];
+static C3D_Tex s_white565, s_whiteRaw;  // plain color textures, drawn the way the map draws its tiles
+static bool s_white565ok, s_whiteRawOk;
+static bool s_tex565ok, s_texRawOk;     // latest probe verdicts for map textures
 static C3D_RenderTarget* s_probeRt[PR_COUNT];
 static u8*  s_probeBuf;
 static bool s_probeReady;               // targets allocated (only ever created/freed between frames)
@@ -939,6 +942,7 @@ static int  s_probeStage;               // 0 start-up pending, 1 after-3D pendin
 static bool s_noPath;                   // no glyph path worked: show the diagnostic strip
 
 int text_mode(void) { return s_textMode; }
+bool text_probe_tex_ok(int fmt) { return fmt == GPU_RGB565 ? s_tex565ok : (fmt == GPU_RGBA8 ? s_texRawOk : false); }
 const char* text_mode_name(int m) { return (m >= 0 && m < TM_COUNT) ? kModeName[m] : "?"; }
 int text_tint_mode(void) { return s_textMode == TM_MULT ? C2D_TintMult : C2D_TintSolid; }
 bool text_probe_wanted(void) { return s_probeStage == 1; }
@@ -958,6 +962,8 @@ static void diag_init(void)
 
 static void probe_free(void)
 {
+    if (s_white565ok) { C3D_TexDelete(&s_white565); s_white565ok = false; }
+    if (s_whiteRawOk) { C3D_TexDelete(&s_whiteRaw); s_whiteRawOk = false; }
     for (int i = 0; i < PR_COUNT; i++) {
         if (s_probeRt[i]) { C3D_RenderTargetDelete(s_probeRt[i]); s_probeRt[i] = NULL; }
         if (s_probeTex[i].data) { C3D_TexDelete(&s_probeTex[i]); memset(&s_probeTex[i], 0, sizeof s_probeTex[i]); }
@@ -969,6 +975,16 @@ static bool probe_alloc(void)
 {
     s_probeBuf = (u8*)linearAlloc(PROBE_BYTES);
     if (!s_probeBuf) return false;
+    if (C3D_TexInit(&s_white565, 8, 8, GPU_RGB565)) {
+        memset(s_white565.data, 0xFF, 8 * 8 * 2);
+        C3D_TexFlush(&s_white565);
+        s_white565ok = true;
+    }
+    if (C3D_TexInit(&s_whiteRaw, 8, 8, GPU_RGBA8)) {
+        memset(s_whiteRaw.data, 0xFF, 8 * 8 * 4);
+        C3D_TexFlush(&s_whiteRaw);
+        s_whiteRawOk = true;
+    }
     for (int i = 0; i < PR_COUNT; i++) {
         // render targets must live in VRAM; a depth buffer keeps citro2d's clear well-formed
         if (!C3D_TexInitVRAM(&s_probeTex[i], PROBE_SZ, PROBE_SZ, GPU_RGBA8)) return false;
@@ -1021,6 +1037,16 @@ void text_probe_draw(void)
                 TextStyle st = text_style(FONT_SYSTEM, 40, UIC(0xFFFFFF, 255));
                 st.flags = TX_NOSCALE;
                 sys_draw(6, 2, &st, "W");
+            } break;
+            case PR_565: case PR_RAW: {
+                C3D_Tex* t = i == PR_565 ? (s_white565ok ? &s_white565 : NULL) : (s_whiteRawOk ? &s_whiteRaw : NULL);
+                if (!t) break;
+                static const Tex3DS_SubTexture full = { 8, 8, 0.0f, 1.0f, 1.0f, 0.0f };
+                C2D_Image img = { t, &full };
+                C2D_ImageTint tint;
+                C2D_PlainImageTint(&tint, UIC(0xFFFFFF, 255), 0.0f);     // texture color, untinted
+                C2D_SetTintMode((C2D_TintMode)text_tint_mode());
+                C2D_DrawImageAt(img, 8, 8, 0.5f, &tint, 5.0f, 5.0f);
             } break;
         }
         C2D_Flush();
@@ -1078,8 +1104,9 @@ void text_probe_collect(void)
     int r[PR_COUNT];
     for (int i = 0; i < PR_COUNT; i++) r[i] = probe_count(i);
     const char* when = s_probeStage == 0 ? "start-up" : "after 3D";
-    LOGI("text probe (%s): rect %d, %s solid %d, multiply %d, a8 %d, system %d", when, r[PR_RECT],
-         s_atlasFmt == GPU_A8 ? "a8" : "rgba8", r[PR_SOLID], r[PR_MULT], r[PR_A8], r[PR_SYS]);
+    LOGI("text probe (%s): rect %d, %s solid %d, multiply %d, a8 %d, system %d, map565 %d, mapRGBA %d", when, r[PR_RECT],
+         s_atlasFmt == GPU_A8 ? "a8" : "rgba8", r[PR_SOLID], r[PR_MULT], r[PR_A8], r[PR_SYS], r[PR_565], r[PR_RAW]);
+    if (r[PR_RECT] >= 400) { s_tex565ok = r[PR_565] > 400; s_texRawOk = r[PR_RAW] > 400; }
     const int need = 40;
     int mode = -1;
     if (r[PR_RECT] < 400) LOGW("text probe: the test drawing itself failed; keeping %s", kModeName[s_textMode]);

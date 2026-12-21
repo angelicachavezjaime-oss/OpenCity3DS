@@ -9,6 +9,8 @@
 #include "gameplay/vehicle.h"
 #include "gameplay/wanted.h"
 #include "ui/hud.h"
+#include "world/places.h"
+#include "gameplay/gps.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -133,6 +135,8 @@ void game_new(const char* name, u32 jacket, u32 pants, u32 skin, u32 hair)
     p->weapon = W_FISTS;
     V3 door = city_poi_door(POI_DEPOT);
     player_reset(v3(door.x - 3.0f, 0, door.z - 3.0f), 0.0f);
+    places_on_new_game();
+    gps_clear();
     LOGI("new game: %s", p->name);
 }
 
@@ -152,13 +156,18 @@ bool game_save(void)
     d.tapes = g.tapes; d.jumps = g.jumps;
     d.racesWon = g.racesWon; d.gigsDone = g.gigsDone;
     d.timeOfDay = g.timeOfDay;
+    // wake up at the home you saved in (the Kestrel Nest, or an apartment you bought)
     V3 sh = city_poi_door(POI_SAFEHOUSE);
-    d.posX = sh.x - 2.5f; d.posZ = sh.z;
+    V3 home;
+    if (places_save_point(&home)) { d.posX = home.x; d.posZ = home.z; }
+    else { d.posX = sh.x - 2.5f; d.posZ = sh.z; }
     for (int i = 0; i < SK_COUNT; i++) d.skills[i] = p->skills[i];
     for (int i = 0; i < STAT_COUNT && i < 8; i++) d.stats[i] = g.stats[i];
     d.playSeconds = g.playSeconds;
     save_finalize(&d);
-    return save_write_async(&d);
+    bool ok = save_write_async(&d);
+    if (ok) places_on_save();     // bank, homes and discoveries are tied to this save
+    return ok;
 }
 
 bool game_load(void)
@@ -180,6 +189,8 @@ bool game_load(void)
     for (int i = 0; i < STAT_COUNT && i < 8; i++) g.stats[i] = d.stats[i];
     g.playSeconds = d.playSeconds;
     player_reset(v3(d.posX, 0, d.posZ), PI_F * 0.5f);
+    places_on_load();
+    gps_clear();
     LOGI("loaded save: %s, story %d", p->name, g.storyDone);
     return true;
 }

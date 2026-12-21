@@ -18,6 +18,20 @@ Works on every 3DS / 2DS model. The New 3DS extras are optional.
 | SELECT | Full map |
 | Touch | PHONE / MAP / WEAPON / RADIO buttons next to the radar |
 
+## Full map (SELECT)
+| Input | Action |
+|---|---|
+| Circle Pad / D-pad | Pan (the D-pad moves lists on the other tabs) |
+| L / R (ZL / ZR) | Zoom out / in (7 steps, the first shows the whole city) |
+| A | Select the place under the cursor (or tap it when the map is on the touch screen) |
+| Y | Set / clear a waypoint (place under the cursor, or the cursor itself) |
+| X | Center on you (PLACES tab: clear the search) |
+| B | Back (details → map → close) · START / SELECT close |
+| Touch | Tabs; drag the INFO panel to pan the map; Waypoint / Fast travel / Details / - / + / Me / Swap / Pin buttons |
+
+Walk up to any place's sign post and press **A** to see what it sells. Drive into a garage, repair
+shop or gas station and stop for a moment to use it from the car.
+
 ## Driving
 | Input | Action |
 |---|---|

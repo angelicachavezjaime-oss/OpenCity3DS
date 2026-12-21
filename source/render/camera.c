@@ -28,11 +28,13 @@ static float s_arm = 1.0f;                 // fraction of the arm that is free o
 static float s_dip, s_dipVel;              // vertical spring (landings, bumps)
 static float s_aimBlend;                   // 0 = chase camera, 1 = over the shoulder
 // hand-off blend after a cinematic shot
-static float s_handT;
+static float s_handT, s_handDur = 0.7f;
 static V3    s_handPos, s_handLook;
 // cinematic
 static V3    s_cPos, s_cTarget;
 static float s_cT;
+// sightseeing tour
+static float s_tourT, s_tourDur, s_tourA;
 // title orbit
 static V3    s_oCenter;
 static float s_oR, s_oH, s_oSpeed, s_oA;
@@ -47,8 +49,11 @@ void camera_reset(void)
     s_init = false;
     s_mode = CAM_FOLLOW;
     s_cT = 0;
+    s_tourT = 0;
     s_shake = 0;
     s_handT = 0;
+    s_handDur = HANDOFF;
+    s_lead = v3(0, 0, 0);
     s_aimBlend = 0;
     s_dip = s_dipVel = 0;
     s_orbitVel = 0;
@@ -65,6 +70,14 @@ void camera_cinematic(V3 pos, V3 target, float seconds)
     s_cTarget = target;
     s_cT = seconds;
 }
+
+void camera_tour(float seconds)
+{
+    s_tourT = s_tourDur = seconds;
+    s_tourA = atan2f(s_pos.z - 1150.0f, s_pos.x - 1100.0f);
+}
+
+bool camera_touring(void) { return s_tourT > 0; }
 
 void camera_orbit(V3 center, float radius, float height, float speed)
 {
@@ -248,6 +261,19 @@ void camera_update(float dt)
         if (s_mode != CAM_FREE) { s_fPos = s_pos; s_fYaw = camera_yaw(); s_fPitch = -0.2f; }
         s_mode = CAM_FREE;
         freecam(dt);
+    } else if (s_tourT > 0) {
+        // a slow helicopter loop around the island, rising out of the street and back
+        s_tourT -= dt;
+        float k = 1.0f - s_tourT / s_tourDur;
+        float lift = sinf(clampf(k, 0, 1) * PI_F);
+        s_tourA += dt * 0.32f;
+        V3 c = v3(1100.0f, 0, 1150.0f);
+        V3 want = v3(c.x + cosf(s_tourA) * 760.0f, 40.0f + 190.0f * lift, c.z + sinf(s_tourA) * 760.0f);
+        float k2 = smooth_k(k < 0.15f || k > 0.85f ? 1.6f : 3.0f, dt);
+        s_pos = v3_lerp(s_pos, want, k2);
+        s_look = v3_lerp(s_look, v3(c.x, 30.0f, c.z), smooth_k(2.0f, dt));
+        s_fov = lerpf(s_fov, 58.0f, smooth_k(2.0f, dt));
+        if (s_tourT <= 0) { s_handT = HANDOFF * 1.6f; s_handPos = s_pos; s_handLook = s_look; }
     } else if (s_cT > 0) {
         s_cT -= dt;
         s_pos = v3_lerp(s_pos, s_cPos, smooth_k(3.0f, dt));
@@ -276,8 +302,10 @@ void camera_update(float dt)
             s_fov = lerpf(s_fov, 40.0f, smooth_k(14.0f, dt) * k);
         }
         if (s_handT > 0) {
+            if (s_handT > s_handDur) s_handDur = s_handT;
             s_handT -= dt;
-            float k = ease_io(1.0f - s_handT / HANDOFF);
+            float k = ease_io(1.0f - s_handT / s_handDur);
+            if (s_handT <= 0) s_handDur = HANDOFF;
             fp = v3_lerp(s_handPos, fp, k);
             fl = v3_lerp(s_handLook, fl, k);
         }

@@ -23,7 +23,9 @@ typedef struct {
     u8  showFps;
     u8  textSize;                      // 0 small, 1 normal, 2 large
     u8  skipIntro;                     // skip the studio/legal cards at boot
-    u8  pad[3];
+    u8  mapOnBottom;                   // full map on the bottom screen (panel on top)
+    u8  fogOfWar;                      // map hides cells you haven't visited
+    u8  showCollectibles;              // map shows hidden tapes before they're found
     u32 bind[ACT_COUNT];
     u32 crc;
 } Config;

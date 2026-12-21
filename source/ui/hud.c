@@ -13,6 +13,10 @@
 #include "gameplay/side.h"
 #include "gameplay/wanted.h"
 #include "gameplay/vehicle.h"
+#include "gameplay/gps.h"
+#include "world/places.h"
+#include "ui/mapview.h"
+#include "ui/menus.h"
 #include "world/city.h"
 #include "world/sky.h"
 #include "render/gfx3d.h"
@@ -173,6 +177,59 @@ void hud_update(float dt)
     // weapon name slides in when it changes
     if (p->weapon != s_weaponPrev) { if (s_weaponPrev >= 0) s_weaponT = 0; s_weaponPrev = p->weapon; }
     s_weaponT += dt;
+}
+
+// turn-by-turn: arrow, distance to the next turn, time to the destination
+static void draw_gps(void)
+{
+    if (!gps_active()) return;
+    float dist = 0;
+    int turn = gps_turn(&dist);
+    u32 col = gps_color();
+    float x = 300, y = 54;
+    ui_panel(x, y, 96, 36, UIC(0x101428, 175), UIC(col, 220));
+    float cx = x + 16, cy = y + 18;
+    u32 w = UIC(0xFFFFFF, 255);
+    switch (turn) {
+        case TURN_LEFT:
+        case TURN_RIGHT: {
+            float sgn = turn == TURN_RIGHT ? 1.0f : -1.0f;
+            ui_rect(cx - 2.0f - sgn * 3.0f, cy - 2, 4, 11, w);                         // shaft coming up
+            ui_rect(sgn > 0 ? cx - 5.0f : cx - 3.0f, cy - 4, 8, 4, w);                // bend
+            ui_tri(cx + sgn * 10.0f, cy - 2, cx + sgn * 4.0f, cy - 8, cx + sgn * 4.0f, cy + 4, w);   // head
+        } break;
+        case TURN_ARRIVE: mapview_icon(cx, cy, 6.0f, SH_FLAG, col, 0); break;
+        default:
+            ui_rect(cx - 2, cy - 3, 4, 12, w);
+            ui_tri(cx, cy - 10, cx - 6, cy - 2, cx + 6, cy - 2, w);
+            break;
+    }
+    TextStyle ds = text_style(FONT_HUD, 18, UIC(0xFFFFFF, 255));
+    ds.flags = TX_SHADOW;
+    if (dist < 1000.0f) text_drawf(x + 32, y + 1, &ds, "%d m", (int)(dist / 10.0f + 0.5f) * 10);
+    else text_drawf(x + 32, y + 1, &ds, "%.1f km", dist / 1000.0f);
+    int eta = (int)gps_eta();
+    TextStyle es = text_style(FONT_SMALL, 11, UIC(0xC8D0F0, 255));
+    text_drawf(x + 32, y + 21, &es, "ETA %d:%02d", eta / 60, eta % 60);
+}
+
+// "A: Threadline Outfitters" when standing at a place you can use
+static void draw_place_prompt(void)
+{
+    int i = places_prompt();
+    if (i < 0 || menus_current() != MENU_NONE) return;
+    const Place* p = place_get(i);
+    if (!p) return;
+    char buf[64];
+    snprintf(buf, sizeof buf, "[A] %s", p->name);
+    TextStyle ps = text_style(FONT_UI, 15, UIC(0xFFFFFF, 255));
+    ps.flags = TX_RICH | TX_SHADOW;
+    ps.align = TA_CENTER;
+    float tw, th;
+    text_measure(&ps, buf, &tw, &th);
+    ui_rect(200 - tw * 0.5f - 8, 150, tw + 16, th + 6, UIC(0x101428, 180));
+    ui_rect(200 - tw * 0.5f - 8, 150, 3, th + 6, UIC(place_color(i), 255));
+    text_draw(200, 153, &ps, buf);
 }
 
 // red glow at the screen edges that pulses faster as health runs out
@@ -465,6 +522,8 @@ void hud_draw_top(void)
         }
     }
 
+    draw_gps();
+    draw_place_prompt();
     draw_card();
     if (cfg.minimapTop) hud_draw_minimap_top();
 }

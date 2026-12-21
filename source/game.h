@@ -72,6 +72,7 @@ typedef struct {
     bool  important;    // mission vehicle: wrecking it fails the mission
     bool  copsOut;      // police: officers already got out
     float rollVel, pitchVel, prevSpeed;   // body springs (visual)
+    u8    tuned;        // street tune from a mod shop: +8% top speed
 } Vehicle;
 
 // ------------------------------------------------------------------ pedestrians
