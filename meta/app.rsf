@@ -1,4 +1,5 @@
-# OpenCity3DS - makerom RSF (Milestone 1)
+# OpenCity3DS - makerom RSF
+# Based on the widely used devkitPro/buildtools homebrew template.rsf.
 # Title ID = 0x00040000 | (UniqueId << 8)  ->  0x000400000FF3C100  (homebrew range)
 
 BasicInfo:
@@ -25,13 +26,17 @@ AccessControlInfo:
   UseExtSaveData          : false               # we save to sdmc:/3ds/OpenCity3DS/ instead
 
   FileSystemAccess:
-    - DirectSdmc                                 # read  sdmc:/
-    - DirectSdmcWrite                            # write sdmc:/ (log, save, config)
+   - Debug
+   - DirectSdmc                                  # read  sdmc:/
+   - DirectSdmcWrite                             # write sdmc:/ (log, save, config)
 
+  # Process settings
+  MemoryType              : Application         # REQUIRED: app memory region
+  SystemMode              : 64MB                # Old 3DS app memory
   IdealProcessor          : 0
   AffinityMask            : 1
   Priority                : 16
-  MaxCpu                  : 0x9E                 # lets the app borrow syscore (core 1) time
+  MaxCpu                  : 0x9E
   HandleTableSize         : 0x200
   DisableDebug            : false
   EnableForceDebug        : false
@@ -42,19 +47,19 @@ AccessControlInfo:
   CanShareDeviceMemory    : true
   RunnableOnSleep         : false
   SpecialMemoryArrange    : true
+
+  # New 3DS settings. Kept at the Old-3DS defaults so the exheader is valid on
+  # every model; the game turns on 804 MHz itself at runtime on New 3DS
+  # (osSetSpeedupEnable).
+  SystemModeExt           : Legacy
+  CpuSpeed                : 268MHz
+  EnableL2Cache           : false
   CanAccessCore2          : true
 
-  # Memory: Old 3DS = 64 MB app region. New 3DS: switch "Legacy" to "124MB"
-  # to get the extended region (only applied on New 3DS hardware).
-  SystemMode              : 64MB
-  SystemModeExt           : Legacy
-  CpuSpeed                : 804MHz               # New 3DS only, ignored on Old 3DS
-  EnableL2Cache           : true                 # New 3DS only
-
   IORegisterMapping:
-    - 1ff00000-1ff7ffff                          # DSP memory (ndsp)
+   - 1ff00000-1ff7ffff                           # DSP memory (ndsp)
   MemoryMapping:
-    - 1f000000-1f5fffff:r                        # VRAM (read)
+   - 1f000000-1f5fffff:r                         # VRAM (read)
 
   SystemCallAccess:
     ControlMemory: 1
@@ -118,24 +123,64 @@ AccessControlInfo:
     GetThreadContext: 59
     Break: 60
     OutputDebugString: 61
+    ControlPerformanceCounter: 62
+    CreatePort: 71
+    CreateSessionToPort: 72
+    CreateSession: 73
+    AcceptSession: 74
+    ReplyAndReceive1: 75
+    ReplyAndReceive2: 76
+    ReplyAndReceive3: 77
+    ReplyAndReceive4: 78
+    ReplyAndReceive: 79
+    BindInterrupt: 80
+    UnbindInterrupt: 81
     InvalidateProcessDataCache: 82
     StoreProcessDataCache: 83
     FlushProcessDataCache: 84
-
-  InterruptNumbers:
+    StartInterProcessDma: 85
+    StopDma: 86
+    GetDmaState: 87
+    RestartDma: 88
 
   ServiceAccessControl:
-    - APT:U          # applet manager / aptMainLoop / sleep + HOME
-    - cfg:u          # system model, language
-    - dsp::DSP       # ndsp audio
-    - fs:USER        # SD card
-    - gsp::Gpu       # graphics
-    - gsp::Lcd       # backlight / screen info
-    - hid:USER       # buttons, touch, circle pad, gyro, accel
-    - ir:rst         # New 3DS C-Stick / ZL / ZR
-    - ptm:u          # battery level
+   - APT:U          # applet manager / aptMainLoop / sleep + HOME
+   - ac:u
+   - cfg:u          # system model, language
+   - csnd:SND
+   - dsp::DSP       # ndsp audio
+   - fs:USER        # SD card
+   - gsp::Gpu       # graphics
+   - gsp::Lcd       # backlight / screen info
+   - hid:USER       # buttons, touch, circle pad, gyro, accel
+   - ir:rst         # New 3DS C-Stick / ZL / ZR
+   - ir:u
+   - ir:USER
+   - mcu::HWC
+   - ndm:u
+   - ptm:u          # battery level
+   - soc:U
+   - y2r:u
 
 SystemControlInfo:
   SaveDataSize            : 0KB
   RemasterVersion         : 0
   StackSize               : 0x40000
+
+  # System modules that provide the services above
+  Dependency:
+    ac: 0x0004013000002402
+    cfg: 0x0004013000001702
+    csnd: 0x0004013000002702
+    dsp: 0x0004013000001a02
+    gpio: 0x0004013000001b02
+    gsp: 0x0004013000001c02
+    hid: 0x0004013000001d02
+    i2c: 0x0004013000001e02
+    ir: 0x0004013000003302
+    mcu: 0x0004013000001f02
+    ndm: 0x0004013000002b02
+    pdn: 0x0004013000002102
+    ptm: 0x0004013000002202
+    socket: 0x0004013000002e02
+    spi: 0x0004013000002302

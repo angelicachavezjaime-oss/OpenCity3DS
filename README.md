@@ -95,7 +95,7 @@ volume -/+, and a log test. **START+SELECT exits.**
   `/opt/devkitpro/libctru/include/3ds/` and `/opt/devkitpro/libctru/include/c2d/`.
 - `meta/app.rsf` follows the common homebrew RSF layout. If makerom rejects a field, it names
   the field; remove that field or fix it.
-- `SystemModeExt: Legacy` keeps memory identical on every model. Set it to `124MB` to use the
+- `SystemModeExt: Legacy` and `CpuSpeed: 268MHz` keep the exheader valid on every model; the app enables 804 MHz itself on New 3DS. Set `SystemModeExt` to `124MB` to use the
   extra memory on New 3DS (needed from M2 onward).
 
 ## Next milestones
