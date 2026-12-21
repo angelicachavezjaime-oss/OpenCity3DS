@@ -1,5 +1,7 @@
 # Builds OpenCity3DS.3dsx and OpenCity3DS.cia on GitHub's servers.
-# Uses devkitPro's official devkitARM container, so nothing needs installing locally.
+#   job "build":   compiles the game in devkitPro's official devkitARM container
+#   job "package": makes the .cia on ubuntu-latest (makerom needs a newer glibc
+#                  than the devkitARM container provides)
 # Download the result from: Actions tab -> latest run -> "Artifacts" -> OpenCity3DS.
 name: Build 3DS
 
@@ -12,52 +14,77 @@ jobs:
   build:
     runs-on: ubuntu-latest
     container: devkitpro/devkitarm:latest
-
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install packaging tools (makerom, bannertool)
-        run: |
-          apt-get update -qq && apt-get install -y -qq unzip curl ca-certificates
-          mkdir -p /tmp/tools && cd /tmp/tools
-          curl -fsSL -o makerom.zip https://github.com/3DSGuy/Project_CTR/releases/download/makerom-v0.19.0/makerom-v0.19.0-ubuntu_x86_64.zip
-          curl -fsSL -o bannertool.zip https://github.com/diasurgical/bannertool/releases/download/1.2.0/bannertool.zip
-          unzip -q -o makerom.zip -d makerom
-          unzip -q -o bannertool.zip -d bannertool
-          install -m 755 "$(find makerom -name makerom -type f | head -n1)" /usr/local/bin/makerom
-          install -m 755 bannertool/linux-x86_64/bannertool /usr/local/bin/bannertool
-          makerom 2>&1 | head -n1 || true
-          bannertool 2>&1 | head -n1 || true
-
-      - name: Build .3dsx
+      - name: Build .elf / .3dsx
         shell: bash
         run: |
           set -o pipefail
           make 2>&1 | tee build.log
 
-      - name: Build .cia
-        shell: bash
-        run: |
-          set -o pipefail
-          make cia BANNERTOOL=/usr/local/bin/bannertool MAKEROM=/usr/local/bin/makerom 2>&1 | tee cia.log
-
-      # Turns compiler/makerom errors into annotations, which are readable
-      # without signing in (raw logs need a GitHub login).
       - name: Report build errors
         if: failure()
         shell: bash
         run: |
           set +e
-          for f in build.log cia.log; do
-            [ -f "$f" ] || continue
-            errs=$(grep -nE "error|Error|ERROR|\*\*\*|undefined|not found|No such" "$f" | head -n 40 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}' || true)
-            if [ -n "$errs" ]; then echo "::error title=$f errors::$errs"; fi
-            tailx=$(tail -n 30 "$f" | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}' || true)
-            echo "::warning title=$f tail::$tailx"
-          done
+          errs=$(grep -nE "error|Error|\*\*\*|undefined" build.log | head -n 40 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+          if [ -n "$errs" ]; then echo "::error title=build errors::$errs"; fi
+          tailx=$(tail -n 30 build.log | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+          echo "::warning title=build tail::$tailx"
 
-      - name: Upload build
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: elf
+          path: |
+            OpenCity3DS.elf
+            OpenCity3DS.3dsx
+          if-no-files-found: error
+
+  package:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: elf
+
+      - name: Install makerom + bannertool
+        run: |
+          mkdir -p /tmp/tools && cd /tmp/tools
+          curl -fsSL -o makerom.zip https://github.com/3DSGuy/Project_CTR/releases/download/makerom-v0.19.0/makerom-v0.19.0-ubuntu_x86_64.zip
+          curl -fsSL -o bannertool.zip https://github.com/diasurgical/bannertool/releases/download/1.2.0/bannertool.zip
+          unzip -q -o makerom.zip -d makerom
+          unzip -q -o bannertool.zip -d bannertool
+          sudo install -m 755 "$(find makerom -name makerom -type f | head -n1)" /usr/local/bin/makerom
+          sudo install -m 755 bannertool/linux-x86_64/bannertool /usr/local/bin/bannertool
+
+      - name: Build .cia
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p build
+          {
+            bannertool makebanner -i meta/banner.png -a meta/banner.wav -o build/banner.bnr &&
+            bannertool makesmdh -s "Open City 3DS" -l "M1 hardware test - original crime sandbox" \
+              -p "OpenCity3DS project" -i meta/icon.png -o build/icon.icn &&
+            makerom -f cia -o OpenCity3DS.cia -elf OpenCity3DS.elf -rsf meta/app.rsf \
+              -icon build/icon.icn -banner build/banner.bnr -exefslogo -target t
+          } 2>&1 | tee cia.log
+          ls -l OpenCity3DS.cia
+
+      - name: Report packaging errors
+        if: failure()
+        shell: bash
+        run: |
+          set +e
+          [ -f cia.log ] || exit 0
+          tailx=$(tail -n 40 cia.log | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+          echo "::error title=cia errors::$tailx"
+
+      - uses: actions/upload-artifact@v4
         with:
           name: OpenCity3DS
           path: |
