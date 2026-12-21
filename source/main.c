@@ -1,397 +1,546 @@
-// main.c - OpenCity3DS Milestone 1: hardware test app.
+// main.c - Open City 3DS: app states, main loop, rendering, loading screen.
 //
-// Top screen (stereoscopic):   every button, Circle Pad (raw + deadzoned), C-Stick,
-//                              gyro, accelerometer, 3D-slider depth test, FPS, model.
-// Bottom screen (touch):       touch trail + coordinates, big sound-test buttons.
-// Exit: START+SELECT (START alone is reserved for the future pause menu).
+// Logic runs at a fixed 30 Hz step (up to 3 catch-up steps per frame); the
+// renderer is locked to 30 FPS in game (60 FPS in menus/loading). The top
+// screen renders in stereo when the 3D slider is up (with reduced detail).
 #include <3ds.h>
 #include <citro2d.h>
-#include <math.h>
-#include <stdarg.h>
-#include <stdio.h>
+#include <citro3d.h>
 #include <string.h>
 
-#include "audio.h"
-#include "log.h"
+#include "game.h"
+#include "engine/log.h"
+#include "engine/input.h"
+#include "engine/config.h"
+#include "engine/save.h"
+#include "render/gfx3d.h"
+#include "render/models.h"
+#include "render/particles.h"
+#include "render/camera.h"
+#include "world/city.h"
+#include "world/sky.h"
+#include "gameplay/player.h"
+#include "gameplay/vehicle.h"
+#include "gameplay/combat.h"
+#include "gameplay/wanted.h"
+#include "gameplay/mission.h"
+#include "gameplay/side.h"
+#include "ai/traffic.h"
+#include "ai/peds.h"
+#include "audio/audio.h"
+#include "ui/ui2d.h"
+#include "ui/hud.h"
+#include "ui/menus.h"
+#include "ui/screens.h"
 
-#define TOP_W 400
-#define BOT_W 320
-#define SCR_H 240
+#define POOL_VERTS (76 * 3600)
+#define STEP       (1.0f / 30.0f)
 
-// ---------------------------------------------------------------- colors
-#define COL_BG      C2D_Color32(0x1B, 0x14, 0x2E, 0xFF)
-#define COL_BG2     C2D_Color32(0x10, 0x22, 0x2A, 0xFF)
-#define COL_PANEL   C2D_Color32(0x2E, 0x26, 0x4A, 0xFF)
-#define COL_ON      C2D_Color32(0xFF, 0xC8, 0x3C, 0xFF)
-#define COL_DOWN    C2D_Color32(0xFF, 0xFF, 0xFF, 0xFF)
-#define COL_TEXT    C2D_Color32(0xF0, 0xEC, 0xFF, 0xFF)
-#define COL_DIM     C2D_Color32(0x8A, 0x84, 0xA8, 0xFF)
-#define COL_ACCENT  C2D_Color32(0x3C, 0xD2, 0xC8, 0xFF)
-#define COL_WARN    C2D_Color32(0xFF, 0x6A, 0x5A, 0xFF)
+enum { ST_LOADING, ST_TITLE, ST_CREATOR, ST_GAME, ST_CREDITS, ST_FATAL };
 
-// ---------------------------------------------------------------- input state
-typedef struct {
-    u32 down, held, up;
-    circlePosition cpRaw, csRaw;
-    float cpX, cpY, cpMag;   // deadzoned, radially normalized -1..1
-    touchPosition touch;
-    angularRate gyro;
-    accelVector accel;
-    u32 flash[32];           // frames remaining to flash a "just pressed" key
-} Input;
-
-#define CP_DEADZONE 15.0f
-#define CP_MAX      156.0f
-
-static void cp_normalize(const circlePosition* p, float* ox, float* oy, float* omag)
-{
-    float x = p->dx, y = p->dy;
-    float m = sqrtf(x * x + y * y);
-    if (m < CP_DEADZONE) { *ox = *oy = *omag = 0.0f; return; }
-    float n = (m - CP_DEADZONE) / (CP_MAX - CP_DEADZONE);
-    if (n > 1.0f) n = 1.0f;
-    *ox = x / m * n;
-    *oy = y / m * n;
-    *omag = n;
-}
-
-static void input_poll(Input* in)
-{
-    hidScanInput();
-    in->down = hidKeysDown();
-    in->held = hidKeysHeld();
-    in->up   = hidKeysUp();
-    hidCircleRead(&in->cpRaw);
-    hidCstickRead(&in->csRaw);
-    hidTouchRead(&in->touch);
-    hidGyroRead(&in->gyro);
-    hidAccelRead(&in->accel);
-    cp_normalize(&in->cpRaw, &in->cpX, &in->cpY, &in->cpMag);
-    for (int b = 0; b < 32; b++) {
-        if (in->down & BIT(b)) in->flash[b] = 8;
-        else if (in->flash[b]) in->flash[b]--;
-    }
-}
-
-// ---------------------------------------------------------------- text helper
-static C2D_TextBuf s_tb;
-
-static void textf(float x, float y, float scale, u32 col, const char* fmt, ...)
-{
-    char buf[160];
-    va_list ap;
-    va_start(ap, fmt);
-    vsnprintf(buf, sizeof buf, fmt, ap);
-    va_end(ap);
-    C2D_Text t;
-    if (!C2D_TextParse(&t, s_tb, buf)) return;   // buffer full: skip, never crash
-    C2D_TextOptimize(&t);
-    C2D_DrawText(&t, C2D_WithColor, x, y, 0.5f, scale, scale, col);
-}
-
-// ---------------------------------------------------------------- UI pieces
-typedef struct { u32 key; const char* name; float x, y; } KeyBox;
-
-static const KeyBox kKeys[] = {
-    { KEY_L,      "L",   8,  26 }, { KEY_ZL, "ZL", 44, 26 },
-    { KEY_ZR,     "ZR", 316, 26 }, { KEY_R,  "R", 352, 26 },
-    { KEY_DUP,    "Up",  44, 52 }, { KEY_DLEFT, "Lt", 8, 72 },
-    { KEY_DRIGHT, "Rt",  80, 72 }, { KEY_DDOWN, "Dn", 44, 92 },
-    { KEY_X,      "X",  316, 52 }, { KEY_Y, "Y", 280, 72 },
-    { KEY_A,      "A",  352, 72 }, { KEY_B, "B", 316, 92 },
-    { KEY_SELECT, "SEL", 140, 92 }, { KEY_START, "START", 210, 92 },
-};
-#define NUM_KEYS (sizeof kKeys / sizeof kKeys[0])
-
-static int key_bit(u32 key) { for (int b = 0; b < 32; b++) if (key == BIT(b)) return b; return 0; }
-
-static void draw_keys(const Input* in, float dx)
-{
-    for (unsigned i = 0; i < NUM_KEYS; i++) {
-        const KeyBox* k = &kKeys[i];
-        float w = (k->key == KEY_START || k->key == KEY_SELECT) ? 52 : 34;
-        u32 c = COL_PANEL;
-        if (in->flash[key_bit(k->key)]) c = COL_DOWN;
-        else if (in->held & k->key) c = COL_ON;
-        C2D_DrawRectSolid(k->x + dx, k->y, 0.4f, w, 18, c);
-        textf(k->x + dx + 4, k->y + 2, 0.45f, (c == COL_PANEL) ? COL_TEXT : COL_BG, "%s", k->name);
-    }
-}
-
-static void draw_stick(float cx, float cy, float r, float nx, float ny, bool active, const char* label, float dx)
-{
-    C2D_DrawCircleSolid(cx + dx, cy, 0.3f, r, COL_PANEL);
-    C2D_DrawCircleSolid(cx + dx, cy, 0.31f, r * (CP_DEADZONE / CP_MAX), COL_BG);   // deadzone
-    C2D_DrawCircleSolid(cx + dx + nx * r, cy - ny * r, 0.35f, 6, active ? COL_ACCENT : COL_DIM);
-    textf(cx + dx - r, cy + r + 2, 0.4f, COL_DIM, "%s", label);
-}
-
-// Stereo depth cards: depth > 0 = behind the screen, < 0 = pops out.
-// Positive parallax: left eye shifted left, right eye shifted right.
-static void draw_depth_test(float slider, int eye /* -1 left, +1 right */)
-{
-    // Not static: C2D_Color32 is an inline function, not a compile-time constant.
-    const struct { float depth; u32 col; const char* label; } cards[] = {
-        { 1.0f,  C2D_Color32(0x5A, 0x3C, 0xB4, 0xFF), "far"  },
-        { 0.0f,  C2D_Color32(0x3C, 0xD2, 0xC8, 0xFF), "screen" },
-        { -1.0f, C2D_Color32(0xFF, 0x6A, 0x5A, 0xFF), "near" },
-    };
-    const float maxShift = 6.0f;
-    for (int i = 0; i < 3; i++) {
-        float off = eye * cards[i].depth * slider * maxShift;
-        // Empty band between the D-pad boxes and the face-button boxes.
-        float x = 112 + i * 62 + off, y = 30;
-        C2D_DrawRectSolid(x, y, 0.45f + i * 0.01f, 50, 40, cards[i].col);
-        textf(x + 4, y + 24, 0.4f, COL_BG, "%s", cards[i].label);
-    }
-}
-
-static const char* model_name(u8 m)
-{
-    switch (m) {
-        case CFG_MODEL_3DS:    return "Old 3DS";
-        case CFG_MODEL_3DSXL:  return "Old 3DS XL";
-        case CFG_MODEL_N3DS:   return "New 3DS";
-        case CFG_MODEL_2DS:    return "2DS";
-        case CFG_MODEL_N3DSXL: return "New 3DS XL";
-        case CFG_MODEL_N2DSXL: return "New 2DS XL";
-        default:               return "Unknown";
-    }
-}
-
-typedef struct {
-    bool isNew3ds;
-    u8 model, battery, charging;
-    float fps, frameMs;
-    int hookEvents;
-    const char* lastHook;
-} SysInfo;
-
-static void draw_top(const Input* in, const SysInfo* si, float slider, int eye)
-{
-    // UI stays at screen depth (no shift) so it stays readable; only the depth cards move.
-    const float dx = 0.0f;
-    textf(8, 4, 0.5f, COL_ON, "OPEN CITY 3DS  -  M1 hardware test");
-    textf(250, 4, 0.45f, COL_DIM, "%.0f fps %.1fms", si->fps, si->frameMs);
-
-    draw_keys(in, dx);
-
-    draw_stick(48, 150, 34, in->cpX, in->cpY, in->cpMag > 0, "Circle Pad", dx);
-    textf(8, 200, 0.4f, COL_TEXT, "raw %4d,%4d  n %.2f,%.2f",
-          in->cpRaw.dx, in->cpRaw.dy, in->cpX, in->cpY);
-    textf(8, 214, 0.4f, COL_TEXT, "mag %.2f  %s", in->cpMag,
-          in->cpMag > 0.75f ? "RUN" : in->cpMag > 0 ? "walk" : "idle");
-
-    float cx = 0, cy = 0, cm = 0;
-    cp_normalize(&in->csRaw, &cx, &cy, &cm);
-    draw_stick(140, 150, 22, cx, cy, si->isNew3ds && cm > 0, si->isNew3ds ? "C-Stick" : "C-Stick (n/a)", dx);
-
-    textf(176, 124, 0.4f, COL_TEXT, "Gyro  %6d %6d %6d", in->gyro.x, in->gyro.y, in->gyro.z);
-    textf(176, 138, 0.4f, COL_TEXT, "Accel %6d %6d %6d", in->accel.x, in->accel.y, in->accel.z);
-
-    textf(176, 186, 0.4f, COL_TEXT, "3D slider %.2f", slider);
-    textf(176, 200, 0.4f, COL_DIM, "%s %s | batt %u/5%s",
-          model_name(si->model), si->isNew3ds ? "(804MHz)" : "(268MHz)",
-          si->battery, si->charging ? " chg" : "");
-    textf(176, 214, 0.4f, COL_DIM, "APT events %d (%s)", si->hookEvents, si->lastHook);
-    textf(8, 228, 0.38f, COL_DIM, "START+SELECT: exit");
-
-    draw_depth_test(slider, eye);
-}
-
-// ---------------------------------------------------------------- bottom screen
-typedef struct { float x, y, w, h; const char* label; } Button;
-
-enum { BTN_BLIP, BTN_COIN, BTN_HORN, BTN_POOF, BTN_MUSIC, BTN_VOLDN, BTN_VOLUP, BTN_LOG, BTN_COUNT };
-static const Button kBtns[BTN_COUNT] = {   // all >= 32x32 px for fingertips
-    {   8, 150, 72, 40, "Blip" }, {  86, 150, 72, 40, "Coin" },
-    { 164, 150, 72, 40, "Horn" }, { 242, 150, 70, 40, "Poof" },
-    {   8, 196, 72, 40, "Music" }, { 86, 196, 72, 40, "Vol -" },
-    { 164, 196, 72, 40, "Vol +" }, { 242, 196, 70, 40, "Log" },
-};
-
-#define TRAIL 48
-static struct { s16 x[TRAIL], y[TRAIL]; int head, count; } s_trail;
-
-static int button_hit(const touchPosition* t)
-{
-    for (int i = 0; i < BTN_COUNT; i++) {
-        const Button* b = &kBtns[i];
-        if (t->px >= b->x && t->px < b->x + b->w && t->py >= b->y && t->py < b->y + b->h) return i;
-    }
-    return -1;
-}
-
-static void draw_bottom(const Input* in, int pressedBtn)
-{
-    // touch pad area
-    C2D_DrawRectSolid(4, 4, 0.2f, BOT_W - 8, 140, COL_PANEL);
-    for (int i = 0; i < s_trail.count; i++) {
-        int idx = (s_trail.head - 1 - i + TRAIL) % TRAIL;
-        float r = 5.0f - 4.0f * i / TRAIL;
-        C2D_DrawCircleSolid(s_trail.x[idx], s_trail.y[idx], 0.3f, r, COL_ACCENT);
-    }
-    if (in->held & KEY_TOUCH) {
-        C2D_DrawRectSolid(in->touch.px - 10, in->touch.py, 0.4f, 21, 1, COL_ON);
-        C2D_DrawRectSolid(in->touch.px, in->touch.py - 10, 0.4f, 1, 21, COL_ON);
-        textf(10, 8, 0.45f, COL_TEXT, "touch %3u,%3u", in->touch.px, in->touch.py);
-    } else {
-        textf(10, 8, 0.45f, COL_DIM, "touch here (stylus or finger)");
-    }
-    textf(10, 124, 0.4f, COL_DIM, "Sound test  |  master %.0f%%  |  DSP %s",
-          audio_get_master() * 100.0f, audio_ok() ? "ok" : "MISSING");
-
-    for (int i = 0; i < BTN_COUNT; i++) {
-        const Button* b = &kBtns[i];
-        bool on = (i == pressedBtn) || (i == BTN_MUSIC && audio_music_playing());
-        C2D_DrawRectSolid(b->x, b->y, 0.4f, b->w, b->h, on ? COL_ON : COL_PANEL);
-        textf(b->x + 8, b->y + 12, 0.5f, on ? COL_BG : COL_TEXT, "%s", b->label);
-    }
-    if (!audio_ok())
-        textf(10, 100, 0.4f, COL_WARN, "No audio: run DSP1 to dump sdmc:/3ds/dspfirm.cdc");
-}
-
-// ---------------------------------------------------------------- APT hook (sleep/HOME)
-static SysInfo s_si;
+static int   s_state = ST_LOADING;
+static float s_appT;
+static bool  s_hasSave;
+static bool  s_isNew3ds;
+static C3D_RenderTarget* s_bottom;
 static aptHookCookie s_hook;
+static volatile bool s_autoPause;
+static const char* s_fatal = "";
+static C3D_RenderTarget* s_topFallback;
 
+// loading
+static int   s_loadStep;
+static float s_loadProgress;
+static const char* s_loadText = "Waking up the GPU...";
+static bool  s_loadDone;
+
+// performance / dynamic quality
+static float s_fps = 30, s_frameMs, s_updMs, s_cpuMs, s_graph[64];
+static int   s_graphI;
+static float s_drawDist = 165.0f, s_dynDraw = 165.0f;
+static int   s_slowFrames, s_fastFrames;
+static float s_acc;
+
+static const V3 kTitleCenter = { 17 * 64.0f + 32.0f, 22.0f, 15 * 64.0f + 32.0f };
+
+// ------------------------------------------------------------------ APT hook (HOME, sleep, exit)
 static void apt_hook(APT_HookType t, void* param)
 {
     (void)param;
-    s_si.hookEvents++;
     switch (t) {
-        case APTHOOK_ONSUSPEND: s_si.lastHook = "suspend"; log_flush(); break;
-        case APTHOOK_ONSLEEP:   s_si.lastHook = "sleep";   log_flush(); break;
-        case APTHOOK_ONRESTORE: s_si.lastHook = "restore"; break;
-        case APTHOOK_ONWAKEUP:  s_si.lastHook = "wakeup";  break;
-        case APTHOOK_ONEXIT:    s_si.lastHook = "exit";    log_flush(); break;
-        default:                s_si.lastHook = "other";   break;
+        case APTHOOK_ONSUSPEND:
+        case APTHOOK_ONSLEEP:
+            audio_pause_all(true);
+            log_flush();
+            break;
+        case APTHOOK_ONRESTORE:
+        case APTHOOK_ONWAKEUP:
+            audio_pause_all(false);
+            s_autoPause = true;
+            break;
+        case APTHOOK_ONEXIT:
+            log_flush();
+            break;
+        default: break;
     }
 }
 
-// ---------------------------------------------------------------- main
+// ------------------------------------------------------------------ quality
+static float base_draw_dist(void)
+{
+    static const float q[3] = { 130.0f, 165.0f, 200.0f };
+    float d = q[clampi(cfg.quality, 0, 2)];
+    if (s_isNew3ds) d += 40.0f;
+    return d;
+}
+
+static float density_mul(float slider)
+{
+    static const float q[3] = { 0.55f, 0.8f, 1.0f };
+    float m = q[clampi(cfg.quality, 0, 2)];
+    if (s_isNew3ds) m *= 1.15f;
+    if (slider > 0.01f && cfg.stereoReduce) m *= 0.75f;
+    return m;
+}
+
+// ------------------------------------------------------------------ game flow
+static void enter_game(void)
+{
+    vehicles_clear(false);
+    peds_clear(false);
+    combat_clear();
+    particles_clear();
+    mission_reset();
+    side_init();
+    menus_reset();
+    hud_reset();
+    camera_reset();
+    g.heat = 0;
+    if (g.garageVeh != 0xFF && g.garageVeh < VT_COUNT && !veh_def(g.garageVeh)->water && !veh_def(g.garageVeh)->air) {
+        V3 d = city_poi_door(POI_SAFEHOUSE);
+        int vi = vehicle_spawn(g.garageVeh, v3(d.x - 10.5f, 0, d.z - 8.0f), 0.0f, AI_PARKED);
+        if (vi >= 0) { g.veh[vi].mission = true; g.veh[vi].hasDriver = false; }
+    }
+    // stream the neighborhood before the first frame
+    city_stream(g.pl.pos, s_drawDist + 64.0f, 64);
+    s_acc = 0;
+    s_state = ST_GAME;
+    C3D_FrameRate(30.0f);
+}
+
+static void go_title(void)
+{
+    vehicles_clear(false);
+    peds_clear(false);
+    mission_reset();
+    side_cancel();
+    menus_reset();
+    audio_engine(false, 0);
+    audio_siren(false);
+    audio_heli(false);
+    camera_reset();
+    camera_orbit(kTitleCenter, 170.0f, 75.0f, 0.06f);
+    g.timeOfDay = 18.2f;
+    g.weather = WX_CLEAR;
+    g.rain = 0;
+    g.weatherT = 0;
+    s_hasSave = save_exists();
+    s_state = ST_TITLE;
+    C3D_FrameRate(60.0f);
+}
+
+static void game_step(float dt, float slider)
+{
+    g.time += dt;
+    g.playAccum += dt;
+    while (g.playAccum >= 1.0f) { g.playAccum -= 1.0f; g.playSeconds++; }
+    float dens = density_mul(slider);
+    player_update(dt);
+    vehicles_update(dt);
+    traffic_update(dt, dens);
+    peds_update(dt, dens);
+    combat_update(dt);
+    wanted_update(dt);
+    mission_update(dt);
+    side_update(dt);
+    particles_update(dt);
+    sky_update(dt);
+    hud_update(dt);
+    camera_update(dt);
+}
+
+static void update_music(void)
+{
+    if (s_state != ST_GAME) { if (audio_song_ready(SONG_TITLE)) audio_play_song(SONG_TITLE); audio_music_duck(1.0f); return; }
+    if (g.radio > 0) audio_play_song(g.radio);
+    else audio_play_song(-1);
+    audio_music_duck(g.pl.state == PL_DRIVE ? 1.0f : 0.45f);
+}
+
+static void game_frame_logic(float frameDt, float slider)
+{
+    // menus that open themselves
+    if (s_autoPause && menus_current() == MENU_NONE) menus_open(MENU_PHONE);
+    s_autoPause = false;
+    if (menus_current() == MENU_NONE) {
+        if (mission_state() == MS_PASSED) menus_open(MENU_RESULT);
+        else if (mission_state() == MS_FAILED) menus_open(MENU_FAILED);
+        else if ((g.pl.state == PL_KO || g.pl.state == PL_NABBED) && g.pl.koT > 1.8f && !mission_active()) menus_open(MENU_KO);
+    }
+    if (menus_current() == MENU_NONE) {
+        if ((in.held & KEY_L) && (in.held & KEY_R) && (in.down & KEY_SELECT)) menus_open(MENU_DEBUG);
+        else if (act_down(ACT_PAUSE)) menus_open(MENU_PHONE);
+        else if (act_down(ACT_MAP)) menus_open(MENU_MAP);
+        else {
+            int poi = side_poi_request();
+            switch (poi) {
+                case POI_MART:      menus_open(MENU_SHOP); break;
+                case POI_CLINIC:    menus_open(MENU_CLINIC); break;
+                case POI_CASINO:    menus_open(MENU_CASINO); break;
+                case POI_SAFEHOUSE: menus_open(MENU_SAFEHOUSE); break;
+                case -1: break;
+                default: hud_msg(city_poi(poi)->sign, "%s: %s", city_poi(poi)->name, city_poi(poi)->blurb); break;
+            }
+        }
+    }
+    if (menus_current() != MENU_NONE) {
+        menus_update(frameDt);
+        audio_engine(false, 0);
+        s_acc = 0;
+    } else {
+        s_acc += frameDt;
+        int steps = 0;
+        u32 keepDown = in.down, keepUp = in.up;
+        bool keepTouch = in.touchDown;
+        while (s_acc >= STEP && steps < 3) {
+            game_step(STEP, slider);
+            s_acc -= STEP;
+            steps++;
+            // input edges belong to the first step only
+            in.down = 0; in.up = 0; in.touchDown = false;
+        }
+        if (steps == 3) s_acc = 0;
+        // restore edges for the bottom-screen buttons drawn later this frame
+        in.down = keepDown; in.up = keepUp; in.touchDown = keepTouch;
+    }
+    switch (menus_request()) {
+        case REQ_QUIT_TITLE: go_title(); break;
+        case REQ_CREDITS_END: credits_reset(true); s_state = ST_CREDITS; C3D_FrameRate(60.0f); break;
+        default: break;
+    }
+}
+
+// ------------------------------------------------------------------ loading
+static void loading_step(void)
+{
+    switch (s_loadStep) {
+        case 0:
+            if (!gfx3d_init(POOL_VERTS)) { s_fatal = "Graphics init failed (not enough linear memory?)"; s_state = ST_FATAL; return; }
+            s_loadStep++; s_loadProgress = 0.05f; s_loadText = "Drawing up the map of Port Vesper...";
+            break;
+        case 1:
+            city_init();
+            models_init();
+            side_init();
+            mission_reset();
+            s_loadStep++; s_loadProgress = 0.08f; s_loadText = "Surveying 1,024 city lots...";
+            break;
+        case 2: {
+            int left = city_build_collision(64);
+            s_loadProgress = 0.08f + 0.27f * (1.0f - left / (float)(GRID * GRID));
+            if (left == 0) { s_loadStep++; s_loadText = "Recording honks, poofs and zaps..."; }
+        } break;
+        case 3: {
+            int total = audio_build_total();
+            int left = audio_build_step();
+            s_loadProgress = 0.35f + 0.35f * (1.0f - (float)left / (float)(total > 0 ? total : 1));
+            if (left > 0) s_loadText = audio_song_ready(SONG_TITLE) ? "Composing radio hits..." : "Recording honks, poofs and zaps...";
+            if (left == 0) { s_loadStep++; s_loadText = "Pouring asphalt..."; }
+        } break;
+        case 4: {
+            static int built = 0;
+            camera_orbit(kTitleCenter, 170.0f, 75.0f, 0.06f);
+            camera_update(0.0f);
+            Cam cam;
+            camera_get(&cam);
+            city_stream(cam.pos, 230.0f, 3);
+            built += 3;
+            s_loadProgress = 0.70f + 0.25f * clampf(built / 48.0f, 0, 1);
+            if (built >= 48) { s_loadStep++; s_loadText = "Hiring pedestrians..."; }
+        } break;
+        case 5:
+            s_hasSave = save_exists();
+            hud_reset();
+            s_loadStep++;
+            s_loadProgress = 1.0f;
+            s_loadDone = true;
+            LOGI("loading done at %.2f s, linear free %lu KB", s_appT, (unsigned long)(linearSpaceFree() / 1024));
+            break;
+        default: break;
+    }
+}
+
+// ------------------------------------------------------------------ rendering
+static void draw_world_scene(float slider, bool withEntities, const PersonPose* preview)
+{
+    Cam cam;
+    camera_get(&cam);
+    float dd = s_drawDist;
+    cam.farZ = dd + 25.0f;
+    Env env;
+    sky_env(&env, dd);
+    gfx3d_frame_prepare(&cam, &env);
+    city_draw_dynamic(g.time + s_appT);
+    if (withEntities) {
+        vehicles_draw();
+        peds_draw();
+        player_draw();
+        combat_draw();
+        mission_draw();
+        side_draw();
+        particles_draw();
+        // police helicopter searchlight at night
+        if (sky_is_night()) {
+            for (int i = 0; i < MAX_VEH; i++)
+                if (g.veh[i].active && g.veh[i].ai == AI_HELI && dist2d(g.veh[i].pos, g.pl.pos) < 60.0f) { draw_spotlight(g.pl.pos, 3.2f); break; }
+        }
+    }
+    if (preview) draw_person(preview);
+    (void)slider;
+}
+
+static void draw_profiler(void)
+{
+    if (!cfg.showFps) return;
+    ui_rect(4, 222, 392, 16, UIC(0x000000, 150));
+    ui_text(8, 223, 0.36f, UIC(0x80FF80, 255), AL_LEFT, "%.0ffps cpu%.1f upd%.1f gpu%.1f draws%d v%dk dyn%d p%d dd%.0f lin%luK",
+            s_fps, s_cpuMs, s_updMs, C3D_GetDrawingTime(), gfx3d_stat_draws(), gfx3d_stat_verts() / 1000, dyn_used(),
+            particles_alive(), s_drawDist, (unsigned long)(linearSpaceFree() / 1024));
+    for (int i = 0; i < 64; i++) {
+        float ms = s_graph[(s_graphI + i) % 64];
+        float h = clampf(ms, 0, 66) * 0.4f;
+        ui_rect(330 + i, 220 - h, 1, h, ms > 34 ? UIC(0xFF5050, 255) : UIC(0x50FF80, 255));
+    }
+}
+
+static void render_frame(void)
+{
+    float slider = osGet3DSliderState();
+    bool stereo = slider > 0.01f;
+    int eyes = stereo ? 2 : 1;
+    bool world = s_state == ST_TITLE || s_state == ST_GAME || s_state == ST_CREATOR;
+
+    PersonPose preview;
+    const PersonPose* pv = NULL;
+    if (s_state == ST_CREATOR) {
+        const CreatorResult* cr = creator_result();
+        memset(&preview, 0, sizeof preview);
+        V3 d = city_poi_door(POI_DEPOT);
+        preview.pos = v3(d.x - 9.0f, 0.0f, d.z);
+        preview.yaw = PI_F * 0.5f + sinf(s_appT) * 0.4f;
+        preview.scale = 1.0f;
+        preview.jacket = cr->jacket; preview.pants = cr->pants; preview.skin = cr->skin; preview.hair = cr->hair;
+        preview.walk = s_appT * 4.0f;
+        preview.walkAmt = 0.15f;
+        preview.shadow = true;
+        preview.held = W_FISTS;
+        pv = &preview;
+    }
+    if (world) draw_world_scene(slider, s_state == ST_GAME, pv);
+
+    C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
+    ui_frame_begin();
+    for (int eye = 0; eye < eyes; eye++) {
+        float iod = stereo ? (eye == 0 ? -slider / 3.0f : slider / 3.0f) : 0.0f;
+        C3D_RenderTarget* top = gfx3d_target(eye);
+        if (s_state == ST_FATAL || !top) {
+            if (!s_topFallback) s_topFallback = C2D_CreateScreenTarget(GFX_TOP, GFX_LEFT);
+            top = s_topFallback;
+            world = false;
+            if (eye > 0) break;
+        }
+        if (world) {
+            gfx3d_eye_begin(eye, iod, 5.0f);
+            city_draw(s_drawDist, s_drawDist * 0.55f);
+            gfx3d_draw_dynamic();
+            ui_prepare();
+            C2D_SceneBegin(top);
+        } else {
+            ui_prepare();
+            C2D_TargetClear(top, UIC(0x000000, 255));
+            C2D_SceneBegin(top);
+        }
+        switch (s_state) {
+            case ST_LOADING: loading_draw_top(eye, slider, s_loadProgress, s_appT); break;
+            case ST_TITLE:   title_draw_top(s_appT); break;
+            case ST_CREATOR: creator_draw_top(); break;
+            case ST_GAME:    hud_draw_top(); menus_draw_top(); break;
+            case ST_CREDITS: credits_draw_top(s_appT); break;
+            case ST_FATAL:   ui_text(200, 100, 0.6f, UIC(0xFF6060, 255), AL_CENTER, "Something went wrong"); break;
+        }
+        draw_profiler();
+        C2D_Flush();
+    }
+    ui_prepare();
+    C2D_TargetClear(s_bottom, UIC(0x000000, 255));
+    C2D_SceneBegin(s_bottom);
+    switch (s_state) {
+        case ST_LOADING: loading_draw_bottom(s_loadProgress, s_loadText, s_appT, s_loadDone); break;
+        case ST_TITLE:
+            if (menus_current() != MENU_NONE) menus_draw_bottom();
+            else title_draw_bottom(s_hasSave, s_appT);
+            break;
+        case ST_CREATOR: creator_draw_bottom(); break;
+        case ST_GAME:
+            if (menus_current() != MENU_NONE) menus_draw_bottom();
+            else menus_gameplay_bottom();
+            break;
+        case ST_CREDITS: credits_draw_bottom(s_appT); break;
+        case ST_FATAL:
+            ui_text_wrap(10, 60, 300, 0.5f, UIC(0xFFFFFF, 255), s_fatal);
+            ui_text(160, 200, 0.45f, UIC(0xFFD040, 255), AL_CENTER, "Press START to exit");
+            break;
+    }
+    C2D_Flush();
+    C3D_FrameEnd(0);
+}
+
+// ------------------------------------------------------------------ main
 int main(int argc, char** argv)
 {
     (void)argc; (void)argv;
-
     gfxInitDefault();
-    gfxSet3D(true);                               // stereo allowed; slider decides
-    C3D_Init(C3D_DEFAULT_CMDBUF_SIZE);
-    C2D_Init(C2D_DEFAULT_MAX_OBJECTS);
+    gfxSet3D(true);
+    C3D_Init(C3D_DEFAULT_CMDBUF_SIZE * 2);
+    C2D_Init(8192);
     C2D_Prepare();
-
-    C3D_RenderTarget* topL = C2D_CreateScreenTarget(GFX_TOP, GFX_LEFT);
-    C3D_RenderTarget* topR = C2D_CreateScreenTarget(GFX_TOP, GFX_RIGHT);
-    C3D_RenderTarget* bot  = C2D_CreateScreenTarget(GFX_BOTTOM, GFX_LEFT);
-    s_tb = C2D_TextBufNew(4096);
+    s_bottom = C2D_CreateScreenTarget(GFX_BOTTOM, GFX_LEFT);
 
     log_init();
-    cfguInit();
-    ptmuInit();
-
-    s_si.lastHook = "-";
-    APT_CheckNew3DS(&s_si.isNew3ds);
-    if (s_si.isNew3ds) osSetSpeedupEnable(true);  // 804 MHz + L2 only on New 3DS
-    CFGU_GetSystemModel(&s_si.model);
-    LOGI("model=%s new3ds=%d sd_log=%d", model_name(s_si.model), s_si.isNew3ds, log_sd_ok());
-
-    HIDUSER_EnableGyroscope();
-    HIDUSER_EnableAccelerometer();
+    APT_CheckNew3DS(&s_isNew3ds);
+    if (s_isNew3ds) osSetSpeedupEnable(true);
+    LOGI("start: new3ds=%d linear free %lu KB", s_isNew3ds, (unsigned long)(linearSpaceFree() / 1024));
     aptHook(&s_hook, apt_hook, NULL);
 
+    ui_init();
+    input_init();
+    config_defaults();
+    config_load();
     audio_init();
+    config_apply();
+    save_init();
+    memset(&g, 0, sizeof g);
+    g.rng = rng_seeded(0xC17E5u);
+    g.timeOfDay = 18.2f;
+    g.radio = 1;
+    s_drawDist = s_dynDraw = base_draw_dist();
+    C3D_FrameRate(60.0f);
 
-    Input in;
-    memset(&in, 0, sizeof in);
-    u64 lastMs = osGetTime();
-    float fpsAcc = 0; int fpsFrames = 0;
-    int pressedBtn = -1, pressedTimer = 0, batteryTimer = 0;
-
+    u64 last = osGetTime();
     while (aptMainLoop()) {
-        input_poll(&in);
-        if ((in.held & KEY_START) && (in.held & KEY_SELECT)) break;
-
-        // ---- timing
+        u64 tFrame = svcGetSystemTick();
         u64 now = osGetTime();
-        float dt = (now - lastMs) / 1000.0f;
-        lastMs = now;
-        s_si.frameMs = dt * 1000.0f;
-        fpsAcc += dt; fpsFrames++;
-        if (fpsAcc >= 0.5f) { s_si.fps = fpsFrames / fpsAcc; fpsAcc = 0; fpsFrames = 0; }
-        if (--batteryTimer <= 0) {
-            PTMU_GetBatteryLevel(&s_si.battery);
-            PTMU_GetBatteryChargeState(&s_si.charging);
-            batteryTimer = 120;
-        }
+        float frameDt = (now - last) / 1000.0f;
+        last = now;
+        if (frameDt > 0.25f) frameDt = 0.25f;
+        if (frameDt < 0.001f) frameDt = 0.001f;
+        s_appT += frameDt;
+        s_frameMs = frameDt * 1000.0f;
+        s_fps = lerpf(s_fps, 1.0f / frameDt, 0.1f);
+        s_graph[s_graphI] = s_frameMs;
+        s_graphI = (s_graphI + 1) % 64;
 
-        // ---- face buttons double as sound triggers
-        if (in.down & KEY_A) audio_play_sfx(SFX_BLIP, 0.5f);
-        if (in.down & KEY_B) audio_play_sfx(SFX_COIN, -0.5f);
-        if (in.down & KEY_X) audio_play_sfx(SFX_POOF, 0.0f);
-        if (in.down & KEY_Y) audio_play_sfx(SFX_HORN, 0.0f);
-
-        // ---- touch
-        if (in.held & KEY_TOUCH) {
-            if (in.touch.py < 144) {
-                s_trail.x[s_trail.head] = in.touch.px;
-                s_trail.y[s_trail.head] = in.touch.py;
-                s_trail.head = (s_trail.head + 1) % TRAIL;
-                if (s_trail.count < TRAIL) s_trail.count++;
-            }
-        } else if (s_trail.count > 0 && (fpsFrames & 1)) {
-            s_trail.count--;   // fade the trail out
-        }
-        if (in.down & KEY_TOUCH) {
-            int b = button_hit(&in.touch);
-            if (b >= 0) {
-                pressedBtn = b; pressedTimer = 8;
-                float pan = (in.touch.px / (float)BOT_W) * 2.0f - 1.0f;
-                switch (b) {
-                    case BTN_BLIP:  audio_play_sfx(SFX_BLIP, pan); break;
-                    case BTN_COIN:  audio_play_sfx(SFX_COIN, pan); break;
-                    case BTN_HORN:  audio_play_sfx(SFX_HORN, pan); break;
-                    case BTN_POOF:  audio_play_sfx(SFX_POOF, pan); break;
-                    case BTN_MUSIC: audio_music_toggle(); break;
-                    case BTN_VOLDN: audio_set_master(audio_get_master() - 0.1f); break;
-                    case BTN_VOLUP: audio_set_master(audio_get_master() + 0.1f); break;
-                    case BTN_LOG:   LOGI("log test button, fps=%.1f", s_si.fps); log_flush(); break;
-                }
-            }
-        }
-        if (pressedTimer > 0 && --pressedTimer == 0) pressedBtn = -1;
-
-        // ---- render
+        input_poll();
         float slider = osGet3DSliderState();
-        C2D_TextBufClear(s_tb);
-        C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
+        u64 tUpd = svcGetSystemTick();
 
-        C2D_TargetClear(topL, COL_BG);
-        C2D_SceneBegin(topL);
-        draw_top(&in, &s_si, slider, -1);
-
-        if (slider > 0.0f) {
-            C2D_TargetClear(topR, COL_BG);
-            C2D_SceneBegin(topR);
-            draw_top(&in, &s_si, slider, +1);
+        switch (s_state) {
+            case ST_LOADING:
+                if (!s_loadDone) loading_step();
+                else if ((in.down & (KEY_A | KEY_START)) || in.touchDown) go_title();
+                break;
+            case ST_TITLE:
+                camera_update(frameDt);
+                {
+                    Cam c; camera_get(&c);
+                    city_stream(c.pos, s_drawDist + 40.0f, 2);
+                }
+                g.timeOfDay += frameDt / 30.0f;
+                if (g.timeOfDay >= 24.0f) g.timeOfDay -= 24.0f;
+                if (menus_current() != MENU_NONE) menus_update(frameDt);
+                else {
+                    switch (title_update(s_hasSave)) {
+                        case TITLE_CONTINUE:
+                            if (game_load()) { enter_game(); hud_big("WELCOME BACK", g.pl.name, 2.5f, 0xFFD060); }
+                            else hud_msg(0xFF6060, "Couldn't read the save.");
+                            break;
+                        case TITLE_NEW:
+                            creator_reset();
+                            camera_orbit(v3(city_poi_door(POI_DEPOT).x - 9.0f, 1.0f, city_poi_door(POI_DEPOT).z), 3.6f, 1.7f, 0.5f);
+                            g.timeOfDay = 9.0f;
+                            s_state = ST_CREATOR;
+                            break;
+                        case TITLE_OPTIONS: menus_open(MENU_SETTINGS_STANDALONE); break;
+                        case TITLE_CREDITS: credits_reset(false); s_state = ST_CREDITS; break;
+                        default: break;
+                    }
+                }
+                break;
+            case ST_CREATOR: {
+                camera_update(frameDt);
+                V3 d = city_poi_door(POI_DEPOT);
+                city_stream(d, 120.0f, 4);
+                int r = creator_update();
+                if (r < 0) go_title();
+                else if (r > 0) {
+                    const CreatorResult* cr = creator_result();
+                    cfg.difficulty = (u8)cr->difficulty;
+                    config_save();
+                    game_new(cr->name, cr->jacket, cr->pants, cr->skin, cr->hair);
+                    g.difficulty = (u8)cr->difficulty;
+                    enter_game();
+                    hud_big("PORT VESPER", "Walk into the yellow marker to start your shift.", 3.5f, 0xFFD060);
+                }
+            } break;
+            case ST_GAME: {
+                game_frame_logic(frameDt, slider);
+                if (s_state != ST_GAME) break;
+                // dynamic quality: shrink the draw distance when frames run long
+                float want = base_draw_dist() * ((slider > 0.01f && cfg.stereoReduce) ? 0.75f : 1.0f);
+                if (s_frameMs > 36.0f) { if (++s_slowFrames > 20) { s_dynDraw = maxf(100.0f, s_dynDraw - 10.0f); s_slowFrames = 0; } }
+                else s_slowFrames = 0;
+                if (s_frameMs < 30.0f) { if (++s_fastFrames > 90) { s_dynDraw = minf(want, s_dynDraw + 5.0f); s_fastFrames = 0; } }
+                else s_fastFrames = 0;
+                if (s_dynDraw > want) s_dynDraw = want;
+                s_drawDist = s_dynDraw;
+                V3 c = g.pl.pos;
+                city_stream(c, s_drawDist + 50.0f, 1);
+            } break;
+            case ST_CREDITS:
+                if (credits_update(frameDt)) go_title();
+                break;
+            case ST_FATAL:
+                if (in.down & KEY_START) goto done;
+                break;
         }
-
-        C2D_TargetClear(bot, COL_BG2);
-        C2D_SceneBegin(bot);
-        draw_bottom(&in, pressedBtn);
-
-        C3D_FrameEnd(0);
+        update_music();
+        if (s_state == ST_GAME && g.pl.state != PL_DRIVE) audio_engine(false, 0);
+        s_updMs = (svcGetSystemTick() - tUpd) / (float)SYSCLOCK_ARM11 * 1000.0f;
+        render_frame();
+        s_cpuMs = (svcGetSystemTick() - tFrame) / (float)SYSCLOCK_ARM11 * 1000.0f;
     }
-
+done:
+    LOGI("shutting down");
+    save_exit();
+    config_save();
     aptUnhook(&s_hook);
-    audio_shutdown();
-    HIDUSER_DisableAccelerometer();
-    HIDUSER_DisableGyroscope();
-    ptmuExit();
-    cfguExit();
-    log_shutdown();
-    C2D_TextBufDelete(s_tb);
+    audio_exit();
+    input_exit();
+    gfx3d_exit();
+    ui_exit();
     C2D_Fini();
     C3D_Fini();
     gfxExit();
+    log_shutdown();
     return 0;
 }

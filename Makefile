@@ -1,7 +1,8 @@
 #---------------------------------------------------------------------------------
-# OpenCity3DS - Milestone 1 Makefile (devkitARM + libctru + citro2d/citro3d)
+# Open City 3DS - Makefile (devkitARM + libctru + citro3d + citro2d)
 #   make        -> OpenCity3DS.elf / .smdh / .3dsx
-#   make cia    -> OpenCity3DS.cia   (needs bannertool + makerom on PATH)
+#   make cia    -> OpenCity3DS.cia   (needs bannertool + makerom)
+#   make meta   -> regenerate icon/banner/jingle
 #   make clean
 #---------------------------------------------------------------------------------
 .SUFFIXES:
@@ -15,11 +16,12 @@ include $(DEVKITARM)/3ds_rules
 
 TARGET          := OpenCity3DS
 BUILD           := build
-SOURCES         := source
+SOURCES         := source source/engine source/render source/world source/gameplay \
+                   source/ai source/audio source/ui shaders
 INCLUDES        := source
 
 APP_TITLE       := Open City 3DS
-APP_DESCRIPTION := M1 hardware test - original crime sandbox
+APP_DESCRIPTION := Port Vesper - original open-world crime comedy
 APP_AUTHOR      := OpenCity3DS project
 
 # Packaging tools: use project-local copies in .tools/ if present, else PATH
@@ -29,7 +31,7 @@ MAKEROM         ?= $(if $(wildcard $(CURDIR)/.tools/makerom),$(CURDIR)/.tools/ma
 #---------------------------------------------------------------------------------
 ARCH     := -march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft
 
-CFLAGS   := -g -Wall -Wextra -Wno-unused-parameter -O2 -std=gnu11 \
+CFLAGS   := -g -Wall -Wno-unused-parameter -O2 -std=gnu11 -ffast-math \
             -mword-relocations -ffunction-sections -fdata-sections $(ARCH)
 CFLAGS   += $(INCLUDE) -D__3DS__
 ASFLAGS  := -g $(ARCH)
@@ -48,9 +50,14 @@ export VPATH    := $(foreach dir,$(SOURCES),$(CURDIR)/$(dir))
 export DEPSDIR  := $(CURDIR)/$(BUILD)
 
 CFILES          := $(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.c)))
+PICAFILES       := $(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.v.pica)))
 
 export LD       := $(CC)
-export OFILES   := $(CFILES:.c=.o)
+export OFILES_SOURCES := $(CFILES:.c=.o)
+export OFILES_BIN     := $(PICAFILES:.v.pica=.shbin.o)
+export OFILES   := $(OFILES_BIN) $(OFILES_SOURCES)
+export HFILES   := $(PICAFILES:.v.pica=_shbin.h)
+
 export INCLUDE  := $(foreach dir,$(INCLUDES),-I$(CURDIR)/$(dir)) \
                    $(foreach dir,$(LIBDIRS),-I$(dir)/include) \
                    -I$(CURDIR)/$(BUILD)
@@ -67,7 +74,6 @@ $(BUILD):
 	@[ -d $@ ] || mkdir -p $@
 	@$(MAKE) --no-print-directory -C $(BUILD) -f $(CURDIR)/Makefile
 
-# Regenerate icon / banner / jingle (pure Python 3, no extra packages)
 meta:
 	python3 tools/gen_meta.py
 
@@ -91,6 +97,27 @@ DEPENDS := $(OFILES:.o=.d)
 
 $(OUTPUT).3dsx : $(OUTPUT).elf $(OUTPUT).smdh
 $(OUTPUT).elf  : $(OFILES)
+
+# sources include the generated shader headers
+$(OFILES_SOURCES) : $(HFILES)
+
+#---------------------------------------------------------------------------------
+# rules for assembling GPU shaders (from the devkitPro 3DS template)
+#---------------------------------------------------------------------------------
+define shader-as
+	$(eval CURBIN := $*.shbin)
+	$(eval DEPSFILE := $(DEPSDIR)/$*.shbin.d)
+	echo "$(CURBIN).o: $< $1" > $(DEPSFILE)
+	echo "extern const u8" `(echo $(CURBIN) | sed -e 's/^\([0-9]\)/_\1/' | tr . _)`"_end[];" > `(echo $(CURBIN) | tr . _)`.h
+	echo "extern const u8" `(echo $(CURBIN) | sed -e 's/^\([0-9]\)/_\1/' | tr . _)`"[];" >> `(echo $(CURBIN) | tr . _)`.h
+	echo "extern const u32" `(echo $(CURBIN) | sed -e 's/^\([0-9]\)/_\1/' | tr . _)`_size";" >> `(echo $(CURBIN) | tr . _)`.h
+	picasso -o $(CURBIN) $1
+	bin2s $(CURBIN) | $(AS) -o $*.shbin.o
+endef
+
+%.shbin.o %_shbin.h : %.v.pica
+	@echo $(notdir $<)
+	@$(call shader-as,$<)
 
 -include $(DEPENDS)
 

@@ -19,7 +19,7 @@ void log_init(void)
     mkdir("sdmc:/3ds", 0777);   // EEXIST is fine
     mkdir(LOG_DIR, 0777);
     s_file = fopen(LOG_PATH, "a");
-    LOGI("---- OpenCity3DS M1 start ----");
+    LOGI("---- Open City 3DS start ----");
 }
 
 int log_sd_ok(void) { return s_file != NULL; }
