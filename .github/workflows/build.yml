@@ -47,11 +47,12 @@ jobs:
         if: failure()
         shell: bash
         run: |
+          set +e
           for f in build.log cia.log; do
             [ -f "$f" ] || continue
-            errs=$(grep -nE "error|Error|\*\*\*|undefined" "$f" | head -n 40 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
-            [ -n "$errs" ] && echo "::error title=$f errors::$errs"
-            tailx=$(tail -n 30 "$f" | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+            errs=$(grep -nE "error|Error|ERROR|\*\*\*|undefined|not found|No such" "$f" | head -n 40 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}' || true)
+            if [ -n "$errs" ]; then echo "::error title=$f errors::$errs"; fi
+            tailx=$(tail -n 30 "$f" | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}' || true)
             echo "::warning title=$f tail::$tailx"
           done
 
