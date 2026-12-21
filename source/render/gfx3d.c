@@ -200,6 +200,9 @@ void gfx3d_draw_dynamic(void)
 void gfx3d_eye_end(void)
 {
     for (int i = 0; i < 6; i++) C3D_SetTexEnv(i, &s_savedEnv[i]);
+    // hand back the default blend state the 2D layer depends on
+    C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA,
+                   GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA);
 }
 
 int gfx3d_stat_draws(void) { return s_draws; }

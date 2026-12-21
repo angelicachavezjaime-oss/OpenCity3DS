@@ -35,6 +35,11 @@ void ui_prepare(void)
     C2D_Prepare();
     C2D_SetTintMode(C2D_TintSolid);
     C3D_DepthTest(false, GPU_ALWAYS, GPU_WRITE_COLOR);
+    // citro2d never sets blending itself; the 3D pass draws opaque (ONE, ZERO), which
+    // turned every glyph quad into a solid box. Restore standard alpha blending.
+    C3D_AlphaTest(false, GPU_ALWAYS, 0);
+    C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA,
+                   GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA);
 }
 
 float ui_text(float x, float y, float scale, u32 color, int align, const char* fmt, ...)
