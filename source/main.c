@@ -130,7 +130,8 @@ static void draw_stick(float cx, float cy, float r, float nx, float ny, bool act
 // Positive parallax: left eye shifted left, right eye shifted right.
 static void draw_depth_test(float slider, int eye /* -1 left, +1 right */)
 {
-    static const struct { float depth; u32 col; const char* label; } cards[] = {
+    // Not static: C2D_Color32 is an inline function, not a compile-time constant.
+    const struct { float depth; u32 col; const char* label; } cards[] = {
         { 1.0f,  C2D_Color32(0x5A, 0x3C, 0xB4, 0xFF), "far"  },
         { 0.0f,  C2D_Color32(0x3C, 0xD2, 0xC8, 0xFF), "screen" },
         { -1.0f, C2D_Color32(0xFF, 0x6A, 0x5A, 0xFF), "near" },
