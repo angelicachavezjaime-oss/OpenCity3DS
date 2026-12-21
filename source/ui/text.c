@@ -69,7 +69,9 @@ static u32 utf8_next(const char** ps)
 // ------------------------------------------------------------------ font loading
 static bool upload(C3D_Tex* t, const u8* rle, u32 len, int w, int h)
 {
-    if (!C3D_TexInit(t, (u16)w, (u16)h, GPU_A8)) return false;
+    // RGBA8 with every channel = coverage: independent of channel order and of how
+    // the GPU expands alpha-only formats (an A8 atlas rendered as solid boxes on hardware)
+    if (!C3D_TexInit(t, (u16)w, (u16)h, GPU_RGBA8)) return false;
     u8* lin = (u8*)malloc((size_t)w * (size_t)h);
     if (!lin) { C3D_TexDelete(t); return false; }
     // RLE: c < 128 -> c+1 literal bytes; c >= 128 -> next byte repeated c-125 times
@@ -90,13 +92,13 @@ static bool upload(C3D_Tex* t, const u8* rle, u32 len, int w, int h)
     }
     if (o != total) { free(lin); C3D_TexDelete(t); return false; }
     // swizzle into the PICA layout: 8x8 tiles, Morton order inside, rows bottom-up
-    u8* dst = (u8*)t->data;
+    u32* dst = (u32*)t->data;
     for (int y = 0; y < h; y++) {
         u32 my = (u32)(h - 1 - y);
         u32 rowBase = (my >> 3) * (u32)(w >> 3) * 64u;
         u32 iy = my & 7;
         const u8* src = lin + (size_t)y * (size_t)w;
-        for (int x = 0; x < w; x++) dst[rowBase + ((u32)x >> 3) * 64u + morton8((u32)x & 7, iy)] = src[x];
+        for (int x = 0; x < w; x++) dst[rowBase + ((u32)x >> 3) * 64u + morton8((u32)x & 7, iy)] = (u32)src[x] * 0x01010101u;
     }
     free(lin);
     C3D_TexFlush(t);
