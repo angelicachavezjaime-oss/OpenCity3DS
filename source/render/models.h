@@ -24,6 +24,15 @@ typedef struct {
     bool  lod;        // distant: fewer boxes
     bool  shadow;
     int   held;       // weapon in hand (W_*), W_FISTS = nothing
+    // motion detail (all optional: zero = neutral)
+    float roll;       // side lean into turns (radians, + = toward the right hand)
+    float run;        // 0 walk .. 1 sprint: longer stride, bent elbows
+    float air;        // 0..1 airborne tuck
+    float land;       // 0..1 landing squash
+    float spin;       // tumble around the hips (dodge roll), radians
+    float idle;       // clock for breathing / weight shift
+    int   punchArm;   // 0 right arm punches, 1 left
+    bool  hi;         // near the camera: knees, elbows, hands and feet
 } PersonPose;
 
 void models_init(void);

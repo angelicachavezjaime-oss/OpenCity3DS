@@ -490,13 +490,27 @@ void audio_music_duck(float mul)
     if (s_ok && s_curSong >= 0) set_vol(CH_MUSIC, music_level());
 }
 
+static float s_engRev = 0.12f;
+
+// rpm = speed / top speed. The note climbs through five gears and drops on each shift;
+// the pitch glides (fast down, slower up) instead of jumping with every speed change.
 void audio_engine(bool on, float rpm)
 {
     if (!s_ok) return;
-    if (on && !s_engineOn) start_loop(CH_ENGINE, &s_wbEngine, &s_engine, 0.35f * s_sfxVol);
+    if (on && !s_engineOn) { start_loop(CH_ENGINE, &s_wbEngine, &s_engine, 0.35f * s_sfxVol); s_engRev = 0.12f; }
     if (!on && s_engineOn) ndspChnWaveBufClear(CH_ENGINE);
     s_engineOn = on;
-    if (on) ndspChnSetRate(CH_ENGINE, SR * (0.7f + 1.8f * (rpm < 0 ? 0 : (rpm > 1 ? 1 : rpm))));
+    if (!on) return;
+    float f = rpm < 0 ? 0 : (rpm > 1 ? 1 : rpm);
+    float target;
+    if (f < 0.02f) target = 0.12f;                       // idle
+    else {
+        int gear = (int)(f * 4.999f);
+        float inGear = f * 5.0f - (float)gear;
+        target = 0.2f + 0.04f * gear + inGear * (0.68f - 0.05f * gear);
+    }
+    s_engRev += (target - s_engRev) * (target < s_engRev ? 0.35f : 0.2f);
+    ndspChnSetRate(CH_ENGINE, SR * (0.7f + 1.8f * s_engRev));
 }
 
 void audio_siren(bool on)

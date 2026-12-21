@@ -10,6 +10,7 @@ void camera_reset(void);
 void camera_update(float dt);
 void camera_get(Cam* out);
 void camera_shake(float amount);
+void camera_impulse(float down);       // kick the vertical spring (landings, bumps)
 void camera_recenter(void);
 void camera_cinematic(V3 pos, V3 target, float seconds);
 void camera_orbit(V3 center, float radius, float height, float speed);  // title flyover

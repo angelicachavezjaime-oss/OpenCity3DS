@@ -146,7 +146,11 @@ void vehicle_drive(Vehicle* v, float thr, float brk, float steerIn, bool hb, flo
     const VehDef* d = veh_def(v->type);
     if (v->wrecked) { thr = 0; brk = 0; steerIn = 0; hb = true; }
     float top = vehicle_top_speed(v);
-    v->steer = approachf(v->steer, clampf(steerIn, -1, 1), dt * (d->twoWheel ? 6.0f : 4.0f));
+    // steering: turn in at a steady rate, straighten up faster (feels planted, not twitchy)
+    float st = clampf(steerIn, -1, 1);
+    bool centering = fabsf(st) < fabsf(v->steer) || st * v->steer < 0;
+    float steerRate = (d->twoWheel ? 6.0f : 3.8f) * (centering ? 1.7f : 1.0f);
+    v->steer = approachf(v->steer, st, dt * steerRate);
     bool air = !d->water && !d->air && v->pos.y > v->groundY + 0.12f;
 
     if (!air) {
@@ -191,12 +195,25 @@ void vehicle_drive(Vehicle* v, float thr, float brk, float steerIn, bool hb, flo
     v->pos.x += (f.x * v->speed + r.x * v->lateral) * dt;
     v->pos.z += (f.z * v->speed + r.z * v->lateral) * dt;
 
-    // visual tilt: lean into turns, nose dive on brake
-    float wantRoll = (d->twoWheel ? 0.45f : 0.08f) * v->steer * clampf(fabsf(sp) / 15.0f, 0, 1);
-    v->roll = lerpf(v->roll, wantRoll, smooth_k(6, dt));
-    float wantPitch = (brk > 0 && sp > 2 ? 0.05f : 0) - (thr > 0 && sp < 10 ? 0.03f : 0);
+    // body motion on springs, driven by the real accelerations: cars roll out of a turn
+    // and dive under braking, bikes lean into the turn; impacts (speed jumps from
+    // collisions) jolt the body through the same springs
+    float latAcc = sp * yawRate;                                  // + when turning left
+    float lonAcc = clampf((v->speed - v->prevSpeed) / maxf(dt, 0.001f), -30.0f, 30.0f);
+    v->prevSpeed = v->speed;
+    float wantRoll, wantPitch;
+    if (d->twoWheel) wantRoll = clampf(-atanf(latAcc / 9.81f), -0.6f, 0.6f);
+    else wantRoll = clampf(latAcc * 0.0045f, -0.1f, 0.1f);
+    wantPitch = clampf(-lonAcc * 0.0035f, -0.07f, 0.09f);
     if (air) wantPitch = -0.08f;
-    v->pitch = lerpf(v->pitch, wantPitch, smooth_k(5, dt));
+    if (d->water) wantPitch -= clampf(fabsf(sp) / top, 0, 1) * 0.07f;   // boats lift their bow
+    float kR = d->twoWheel ? 70.0f : 95.0f, cR = d->twoWheel ? 15.0f : 9.0f;
+    v->rollVel += ((wantRoll - v->roll) * kR - v->rollVel * cR) * dt;
+    v->roll += v->rollVel * dt;
+    v->pitchVel += ((wantPitch - v->pitch) * 110.0f - v->pitchVel * 10.0f) * dt;
+    v->pitch += v->pitchVel * dt;
+    v->roll = clampf(v->roll, -0.7f, 0.7f);
+    v->pitch = clampf(v->pitch, -0.3f, 0.3f);
 
     // suspension spring
     v->bounceVel += (-60.0f * v->bounce - 7.0f * v->bounceVel) * dt;
@@ -506,13 +523,16 @@ void vehicles_update(float dt)
 void vehicles_draw(void)
 {
     const Cam* c = gfx3d_cam();
-    for (int i = 0; i < MAX_VEH; i++) {
-        Vehicle* v = &g.veh[i];
-        if (!v->active) continue;
-        const VehDef* d = veh_def(v->type);
-        float dist = dist2d(v->pos, c->pos);
-        if (dist > c->farZ) continue;
-        if (!gfx3d_sphere_visible(v3(v->pos.x, v->pos.y + d->height * 0.5f, v->pos.z), d->length * 0.6f + 1.0f)) continue;
-        draw_vehicle(v, dist > 70.0f);
+    // the player's ride first (a full dynamic buffer drops the last things drawn), then the rest
+    for (int pass = 0; pass < 2; pass++) {
+        for (int i = 0; i < MAX_VEH; i++) {
+            Vehicle* v = &g.veh[i];
+            if (!v->active || v->playerIn != (pass == 0)) continue;
+            const VehDef* d = veh_def(v->type);
+            float dist = dist2d(v->pos, c->pos);
+            if (dist > c->farZ) continue;
+            if (!gfx3d_sphere_visible(v3(v->pos.x, v->pos.y + d->height * 0.5f, v->pos.z), d->length * 0.6f + 1.0f)) continue;
+            draw_vehicle(v, dist > 70.0f);
+        }
     }
 }

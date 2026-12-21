@@ -95,6 +95,10 @@ void particles_draw(void)
         if (dist2d_sq(p->pos, c->pos) > 90.0f * 90.0f) continue;
         float s = p->size;
         if (p->type == P_STAR) s *= 0.6f + 0.4f * (p->life / p->maxLife);
+        // grow in over the first instant and shrink away at the end instead of popping
+        float born = clampf((p->maxLife - p->life) / 0.08f, 0, 1);
+        float fade = clampf(p->life / (0.3f * p->maxLife), 0, 1);
+        s *= (0.35f + 0.65f * born) * fade * (2.0f - fade);
         float a = p->spin * p->life;
         V3 r = v3_scale(v3_add(v3_scale(c->right, cosf(a)), v3_scale(c->up, sinf(a))), s);
         V3 u = v3_scale(v3_add(v3_scale(c->up, cosf(a)), v3_scale(c->right, -sinf(a))), s);

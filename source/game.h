@@ -71,6 +71,7 @@ typedef struct {
     float unstick;      // AI: reversing out of a jam
     bool  important;    // mission vehicle: wrecking it fails the mission
     bool  copsOut;      // police: officers already got out
+    float rollVel, pitchVel, prevSpeed;   // body springs (visual)
 } Vehicle;
 
 // ------------------------------------------------------------------ pedestrians
@@ -101,6 +102,8 @@ typedef struct {
     bool  mission, hostile;
     int   car;          // police car this cop arrived in (-1)
     const char* name;   // bosses / contacts
+    // smoothed animation inputs (see ped_anim in peds.c)
+    float aWalk, aRun, aLie, aPunch, aRoll, aLean, aYaw, aArms, aIdle;
 } Ped;
 
 // ------------------------------------------------------------------ player

@@ -48,6 +48,13 @@ static bool  s_cashInit;
 // mission intro card
 static char  s_cardNum[24], s_cardName[48], s_cardGiver[64];
 static float s_cardT = -1;
+// eased status displays
+static float s_hpShown = -1, s_hpChip = -1, s_chipWait;
+static float s_stamA = 1.0f;
+static int   s_starsPrev, s_popStar = -1;
+static float s_popT;
+static int   s_weaponPrev = -1;
+static float s_weaponT = 10.0f;
 
 void hud_reset(void)
 {
@@ -59,6 +66,12 @@ void hud_reset(void)
     s_obj[0] = 0;
     s_cardT = -1;
     s_cashInit = false;
+    s_hpShown = s_hpChip = -1;
+    s_stamA = 1.0f;
+    s_starsPrev = wanted_stars();
+    s_popStar = -1;
+    s_weaponPrev = -1;
+    s_weaponT = 10.0f;
 }
 
 void hud_msg(u32 rgb, const char* fmt, ...)
@@ -139,6 +152,44 @@ void hud_update(float dt)
         s_cashShown = approachf(s_cashShown, cash, step);
     }
     if (s_cashFlash > 0) s_cashFlash -= dt;
+
+    // health glides; a light "damage chip" shows what was just lost, then drains
+    Player* p = &g.pl;
+    if (s_hpShown < 0) s_hpShown = s_hpChip = p->hp;
+    s_hpShown = lerpf(s_hpShown, p->hp, smooth_k(12.0f, dt));
+    if (p->hp < s_hpChip - 0.05f) {
+        if (s_chipWait <= 0 && p->hp < s_hpShown + 0.5f) s_chipWait = 0.45f;
+        s_chipWait -= dt;
+        if (s_chipWait <= 0) s_hpChip = approachf(s_hpChip, p->hp, maxf((s_hpChip - p->hp) * 2.5f, 12.0f) * dt);
+    } else { s_hpChip = p->hp; s_chipWait = 0; }
+    // stamina bar only shows while it is in use
+    bool stamBusy = p->stamina < p->maxStamina - 0.5f || p->sprinting;
+    s_stamA = lerpf(s_stamA, stamBusy ? 1.0f : 0.0f, smooth_k(stamBusy ? 10.0f : 2.0f, dt));
+    // a new wanted star pops in
+    int stars = wanted_stars();
+    if (stars > s_starsPrev) { s_popStar = stars - 1; s_popT = 0; }
+    s_starsPrev = stars;
+    s_popT += dt;
+    // weapon name slides in when it changes
+    if (p->weapon != s_weaponPrev) { if (s_weaponPrev >= 0) s_weaponT = 0; s_weaponPrev = p->weapon; }
+    s_weaponT += dt;
+}
+
+// red glow at the screen edges that pulses faster as health runs out
+static void draw_low_health(void)
+{
+    Player* p = &g.pl;
+    if (p->state != PL_FOOT || p->maxHp <= 0) return;
+    float f = p->hp / p->maxHp;
+    if (f >= 0.3f) return;
+    float k = (0.3f - f) / 0.3f;
+    float beat = 0.55f + 0.45f * sinf(g.time * (4.0f + 5.0f * k));
+    u8 a = (u8)(clampf(70.0f + 90.0f * k, 0, 200) * beat);
+    u32 edge = UIC(0xC01020, a), clear = UIC(0xC01020, 0);
+    C2D_DrawRectangle(0, 0, 0.5f, 400, 34, edge, edge, clear, clear);
+    C2D_DrawRectangle(0, 206, 0.5f, 400, 34, clear, clear, edge, edge);
+    C2D_DrawRectangle(0, 0, 0.5f, 44, 240, edge, clear, edge, clear);
+    C2D_DrawRectangle(356, 0, 0.5f, 44, 240, clear, edge, clear, edge);
 }
 
 static u32 speaker_color(const char* who)
@@ -243,18 +294,26 @@ void hud_draw_top(void)
 {
     Player* p = &g.pl;
     draw_rain();
+    draw_low_health();
     draw_reticles();
 
     // ---- health / stamina / weapon (top-left)
     ui_panel(4, 4, 132, 42, UIC(0x101428, 150), UIC(0x404A78, 200));
-    ui_bar(10, 10, 120, 8, p->hp / p->maxHp, p->hp < 30 ? UIC(0xFF4040, 255) : UIC(0x50E070, 255), UIC(0x402020, 220));
-    ui_bar(10, 22, 120, 4, p->stamina / p->maxStamina, UIC(0x50C8FF, 255), UIC(0x203040, 220));
+    float hpF = clampf((s_hpShown < 0 ? p->hp : s_hpShown) / p->maxHp, 0, 1);
+    float chipF = clampf((s_hpChip < 0 ? p->hp : s_hpChip) / p->maxHp, 0, 1);
+    ui_bar(10, 10, 120, 8, hpF, p->hp < 30 ? UIC(0xFF4040, 255) : UIC(0x50E070, 255), UIC(0x402020, 220));
+    if (chipF > hpF + 0.002f) ui_rect(10 + 120 * hpF, 10, 120 * (chipF - hpF), 8, UIC(0xFFE0C0, 230));
+    if (s_stamA > 0.02f)
+        ui_bar(10, 22, 120, 4, p->stamina / p->maxStamina, UIC(0x50C8FF, (u8)(255 * s_stamA)), UIC(0x203040, (u8)(220 * s_stamA)));
     const WeaponDef* w = weapon_def(p->weapon);
+    float wk = ease_out_back(s_weaponT / 0.35f);
     ui_rect(10, 31, 10, 10, UIC(w->color, 255));
     TextStyle ws = text_style(FONT_SMALL, 13, UIC(0xF0F0FF, 255));
     ws.flags = TX_SHADOW;
-    if (w->ranged) text_drawf(24, 29, &ws, "%s  %d", w->name, p->ammo[p->weapon]);
-    else text_draw(24, 29, &ws, w->name);
+    ws.alpha = clampf(s_weaponT / 0.15f, 0, 1);
+    float wx = 24 - (1.0f - wk) * 10.0f;
+    if (w->ranged) text_drawf(wx, 29, &ws, "%s  %d", w->name, p->ammo[p->weapon]);
+    else text_draw(wx, 29, &ws, w->name);
 
     // ---- cash (rolling counter with a pop), stars, clock (top-right)
     float pop = s_cashFlash > 0 ? ease_out_back(1.0f - s_cashFlash / 0.6f) : 1.0f;
@@ -268,8 +327,10 @@ void hud_draw_top(void)
     for (int i = 0; i < 5; i++) {
         float cx = 388 - (4 - i) * 15.0f;
         bool on = i < stars;
-        ui_star(cx, 31, 7.0f, UIC(0x000000, 160));
-        ui_star(cx, 30, 6.5f, on ? (blink ? UIC(0xFFFFFF, 255) : UIC(0xFFD030, 255)) : UIC(0x505060, 160));
+        float sc = 1.0f;
+        if (i == s_popStar && s_popT < 0.6f) sc = 1.0f + 0.9f * (1.0f - ease_out_back(s_popT / 0.6f));
+        ui_star(cx, 31, 7.0f * sc, UIC(0x000000, 160));
+        ui_star(cx, 30, 6.5f * sc, on ? (blink ? UIC(0xFFFFFF, 255) : UIC(0xFFD030, 255)) : UIC(0x505060, 160));
     }
     TextStyle clock = text_style(FONT_SMALL, 13, UIC(0xD0D8FF, 255));
     clock.flags = TX_SHADOW;

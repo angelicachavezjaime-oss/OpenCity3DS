@@ -32,6 +32,8 @@ int ped_spawn(int kind, V3 pos, float yaw)
         p->kind = (u8)kind;
         p->pos = pos;
         p->yaw = yaw;
+        p->aYaw = yaw;
+        p->aIdle = rng_range(&g.rng, 0.0f, 6.0f);
         p->scale = 1.0f;
         p->speedMul = 1.0f;
         p->car = -1;
@@ -201,11 +203,16 @@ static void steer_toward(Ped* p, V3 target, float speed, float dt)
 {
     float d = dist2d(p->pos, target);
     if (d < 0.05f) { p->vel.x = p->vel.z = 0; return; }
-    p->yaw = approach_angle(p->yaw, yaw_to(p->pos, target), 9.0f * dt);
+    float want = yaw_to(p->pos, target);
+    float dy = wrap_pi(want - p->yaw);
+    p->yaw = wrap_pi(p->yaw + clampf(dy * smooth_k(10.0f, dt), -9.0f * dt, 9.0f * dt));
     V3 f = heading_fwd(p->yaw);
     float s = minf(speed, d / maxf(dt, 0.001f));
-    p->vel.x = f.x * s;
-    p->vel.z = f.z * s;
+    // slow down while turning sharply; ease velocity instead of setting it
+    s *= 1.0f - 0.5f * clampf(fabsf(dy) / 1.6f, 0, 1);
+    float k = smooth_k(s > len2d(p->vel.x, p->vel.z) ? 7.0f : 10.0f, dt);
+    p->vel.x = lerpf(p->vel.x, f.x * s, k);
+    p->vel.z = lerpf(p->vel.z, f.z * s, k);
 }
 
 static void integrate(Ped* p, float dt, bool grounded)
@@ -506,6 +513,30 @@ static void update_ped(Ped* p, int i, float dt)
     }
 }
 
+// smooth every pose input so people ease between poses instead of snapping
+static void ped_anim(Ped* p, float dt)
+{
+    float spd = len2d(p->vel.x, p->vel.z);
+    bool down = p->state == PS_KNOCK || p->state == PS_DOWN || p->state == PS_KO;
+    p->aIdle += dt;
+    p->aWalk = lerpf(p->aWalk, down ? 0.0f : clampf(spd / 2.3f, 0, 1.5f), smooth_k(8.0f, dt));
+    p->aRun = lerpf(p->aRun, spd > 3.6f ? 1.0f : 0.0f, smooth_k(5.0f, dt));
+    float yr = wrap_pi(p->yaw - p->aYaw) / maxf(dt, 0.001f);
+    p->aYaw = p->yaw;
+    p->aRoll = lerpf(p->aRoll, down ? 0.0f : clampf(-yr * spd * 0.02f, -0.25f, 0.25f), smooth_k(6.0f, dt));
+    float lean = spd > 3.6f ? 0.15f : spd * 0.02f;
+    if (p->kind == PK_BOSS && p->windup > 0) lean = -0.25f;
+    if (p->kind == PK_BOSS && p->dash > 0) lean = 0.45f;
+    p->aLean = lerpf(p->aLean, lean, smooth_k(7.0f, dt));
+    float lie = down ? 1.0f : (p->state == PS_GETUP ? clampf(p->t / 0.5f, 0, 1) : 0.0f);
+    p->aLie = lerpf(p->aLie, lie, smooth_k(lie > p->aLie ? 9.0f : 7.0f, dt));
+    float punch = 0;
+    if (p->state == PS_ATTACK && (p->cd > 0.7f || p->weapon == W_BLASTER)) punch = 1.0f;
+    if (p->kind == PK_BOSS && p->dash > 0) punch = 1.0f;
+    p->aPunch = lerpf(p->aPunch, punch, smooth_k(punch > p->aPunch ? 22.0f : 8.0f, dt));
+    p->aArms = lerpf(p->aArms, p->state == PS_COWER ? 1.0f : 0.0f, smooth_k(8.0f, dt));
+}
+
 void peds_update(float dt, float densityMul)
 {
     for (int i = 0; i < MAX_PEDS; i++) {
@@ -513,6 +544,7 @@ void peds_update(float dt, float densityMul)
         if (!p->active) continue;
         update_ped(p, i, dt);
         if (!p->active) continue;
+        ped_anim(p, dt);
         float d = dist2d(p->pos, g.pl.pos);
         if (!p->mission && d > 110.0f) p->active = false;
         else if ((p->kind == PK_COP || p->kind == PK_SWAT) && !p->mission && wanted_stars() == 0 && d > 60.0f) p->active = false;
@@ -555,23 +587,19 @@ void peds_draw(void)
         pose.scale = p->scale;
         pose.jacket = p->jacket; pose.pants = p->pants; pose.skin = p->skin; pose.hair = p->hair;
         pose.walk = p->anim;
-        float spd = len2d(p->vel.x, p->vel.z);
-        pose.walkAmt = clampf(spd / 2.5f, 0, 1);
-        pose.lean = spd > 3.5f ? 0.15f : 0;
+        pose.walkAmt = p->aWalk;
+        pose.run = p->aRun;
+        pose.lean = p->aLean;
+        pose.roll = p->aRoll;
+        pose.lie = p->aLie;
+        pose.punch = p->aPunch;
+        pose.armsUp = p->aArms;
+        pose.idle = p->aIdle;
         pose.flash = p->flash > 0;
         pose.lod = d > 28.0f;
+        pose.hi = d < 13.0f && dyn_used() < dyn_capacity() * 6 / 10;
         pose.shadow = d < 40.0f;
         pose.held = p->weapon;
-        if (p->state == PS_ATTACK && p->cd > 0.7f) pose.punch = 1.0f;
-        if (p->weapon == W_BLASTER && p->state == PS_ATTACK) pose.punch = 1.0f;
-        switch (p->state) {
-            case PS_KNOCK: case PS_DOWN: case PS_KO: pose.lie = 1.0f; pose.walkAmt = 0; break;
-            case PS_GETUP: pose.lie = clampf(p->t / 0.5f, 0, 1); break;
-            case PS_COWER: pose.armsUp = 1.0f; pose.walkAmt = 0; break;
-            default: break;
-        }
-        if (p->kind == PK_BOSS && p->windup > 0) pose.lean = -0.25f;
-        if (p->kind == PK_BOSS && p->dash > 0) { pose.lean = 0.45f; pose.punch = 1; }
         switch (p->kind) {
             case PK_COP:   pose.hat = 1; pose.hatColor = 0x1E2A5A; break;
             case PK_SWAT:  pose.hat = 4; pose.hatColor = 0x202428; break;

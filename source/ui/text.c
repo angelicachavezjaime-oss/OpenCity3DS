@@ -26,6 +26,9 @@ typedef struct {
 
 static FontRt s_font[FONT_COUNT];
 static C2D_TextBuf s_sysBuf;
+static int   s_textMode = TM_SOLID;   // glyph path chosen by the start-up self-test
+static bool  s_forceSys;              // draw everything with the system font
+static GPU_TEXCOLOR s_atlasFmt = GPU_RGBA8;
 static int   s_glyphs, s_peak, s_sysPeak, s_fallbacks, s_sysOverflow;
 static int   s_sizeOpt = 1;
 static float s_clip0 = -1e9f, s_clip1 = 1e9f;
@@ -119,7 +122,7 @@ static bool upload(C3D_Tex* t, const u8* rle, u32 len, int w, int h)
 {
     u8* lin = rle_decode(rle, len, w, h);
     if (!lin) return false;
-    bool ok = upload_raw(t, lin, w, h, GPU_RGBA8);
+    bool ok = upload_raw(t, lin, w, h, s_atlasFmt);
     free(lin);
     return ok;
 }
@@ -522,6 +525,7 @@ float text_draw(float x, float y, const TextStyle* st, const char* str)
 {
     if (!str || !str[0] || st->alpha <= 0.003f) return 0;
     int fi = st->font;
+    if (s_forceSys) return sys_draw(x, y, st, str);
     if (fi <= FONT_SYSTEM || fi >= FONT_COUNT || !s_font[fi].ok) {
         // graceful fallback: try the UI font, then the system font
         if (fi != FONT_UI && fi != FONT_SYSTEM && s_font[FONT_UI].ok) {
@@ -622,7 +626,7 @@ void text_measure(const TextStyle* st, const char* str, float* w, float* h)
     float ow = 0, oh = 0;
     if (str && str[0]) {
         int fi = st->font;
-        if (fi > FONT_SYSTEM && fi < FONT_COUNT && s_font[fi].ok) {
+        if (!s_forceSys && fi > FONT_SYSTEM && fi < FONT_COUNT && s_font[fi].ok) {
             const FontRt* f = &s_font[fi];
             float sc = scale_of(f, st);
             Line lines[MAX_LINES];
@@ -914,14 +918,34 @@ void text_test_draw_bottom(float t)
     text_draw(10, 212, &st, "[L][R] page   [Y] font   [B] back");
 }
 
-// ------------------------------------------------------------------ hardware diagnostic strip
-// Six rows on the bottom screen, each marked by 1..6 white squares on the left, each drawing
-// the same letters through a different path, so one photo shows which path works.
-static C3D_Tex s_diagA8, s_diagChk;
+// ------------------------------------------------------------------ hardware self-test
+// Glyphs can be drawn four ways. Each way draws a "W" into its own small off-screen
+// texture; the pixels are copied back and counted, and the first way that really
+// produced visible pixels is used. It runs once at start-up and once more right after
+// the first 3D frame (where the GPU state matches gameplay). Results go to the log.
+enum { PR_RECT, PR_SOLID, PR_MULT, PR_A8, PR_SYS, PR_COUNT };
+static const char* const kModeName[TM_COUNT] = { "rgba8 solid tint", "rgba8 multiply tint", "a8 solid tint", "system font" };
+#define PROBE_SZ    64
+#define PROBE_BYTES (PROBE_SZ * PROBE_SZ * 4)
+
+static C3D_Tex s_diagA8, s_diagChk;     // UI atlas as A8, and a runtime checkerboard
 static bool s_diagInit, s_diagA8ok, s_diagChkOk;
+static C3D_Tex s_probeTex[PR_COUNT];
+static C3D_RenderTarget* s_probeRt[PR_COUNT];
+static u8*  s_probeBuf;
+static bool s_probeReady;               // targets allocated (only ever created/freed between frames)
+static bool s_probeDrawn;
+static int  s_probeStage;               // 0 start-up pending, 1 after-3D pending, 2 done
+static bool s_noPath;                   // no glyph path worked: show the diagnostic strip
+
+int text_mode(void) { return s_textMode; }
+const char* text_mode_name(int m) { return (m >= 0 && m < TM_COUNT) ? kModeName[m] : "?"; }
+int text_tint_mode(void) { return s_textMode == TM_MULT ? C2D_TintMult : C2D_TintSolid; }
+bool text_probe_wanted(void) { return s_probeStage == 1; }
 
 static void diag_init(void)
 {
+    if (s_diagInit) return;
     s_diagInit = true;
     const FontData* d = &g_fontData[FONT_UI - FONT_DISPLAY];
     u8* lin = rle_decode(d->rle, d->rleLen, d->atlasW, d->atlasH);
@@ -930,19 +954,172 @@ static void diag_init(void)
     for (int y = 0; y < 16; y++)
         for (int x = 0; x < 64; x++) chk[y * 64 + x] = (((x >> 2) ^ (y >> 2)) & 1) ? 255 : 0;
     s_diagChkOk = upload_raw(&s_diagChk, chk, 64, 16, GPU_RGBA8);
-    LOGI("text diag: A8 copy %s, checker %s", s_diagA8ok ? "ok" : "FAILED", s_diagChkOk ? "ok" : "FAILED");
 }
 
+static void probe_free(void)
+{
+    for (int i = 0; i < PR_COUNT; i++) {
+        if (s_probeRt[i]) { C3D_RenderTargetDelete(s_probeRt[i]); s_probeRt[i] = NULL; }
+        if (s_probeTex[i].data) { C3D_TexDelete(&s_probeTex[i]); memset(&s_probeTex[i], 0, sizeof s_probeTex[i]); }
+    }
+    if (s_probeBuf) { linearFree(s_probeBuf); s_probeBuf = NULL; }
+}
+
+static bool probe_alloc(void)
+{
+    s_probeBuf = (u8*)linearAlloc(PROBE_BYTES);
+    if (!s_probeBuf) return false;
+    for (int i = 0; i < PR_COUNT; i++) {
+        // render targets must live in VRAM; a depth buffer keeps citro2d's clear well-formed
+        if (!C3D_TexInitVRAM(&s_probeTex[i], PROBE_SZ, PROBE_SZ, GPU_RGBA8)) return false;
+        s_probeRt[i] = C3D_RenderTargetCreateFromTex(&s_probeTex[i], GPU_TEXFACE_2D, 0, GPU_RB_DEPTH24_STENCIL8);
+        if (!s_probeRt[i]) return false;
+    }
+    return true;
+}
+
+// outside any frame (citro3d must not create or delete render targets mid-frame)
+void text_probe_prepare(void)
+{
+    if (s_probeReady || s_probeStage > 1) return;
+    diag_init();
+    if (probe_alloc()) { s_probeReady = true; return; }
+    probe_free();
+    s_probeStage = 2;
+    LOGW("text probe: no memory for the test targets; keeping %s", kModeName[s_textMode]);
+}
+
+static void probe_glyph(C3D_Tex* tex, const FontRt* f, int gi)
+{
+    C2D_Image img = { tex, &f->sub[gi] };
+    C2D_ImageTint t;
+    C2D_PlainImageTint(&t, UIC(0xFFFFFF, 255), 1.0f);
+    C2D_DrawImageAt(img, 6, 6, 0.5f, &t, 3.0f, 3.0f);
+}
+
+// inside C3D_FrameBegin/End, after ui_prepare(); leaves no 2D scene bound
+void text_probe_draw(void)
+{
+    if (!s_probeReady || s_probeStage > 1 || s_probeDrawn) return;
+    const FontRt* f = &s_font[FONT_UI];
+    int gi = f->ok ? glyph_of(f, 'W') : -1;
+    for (int i = 0; i < PR_COUNT; i++) {
+        C2D_TargetClear(s_probeRt[i], 0);
+        C2D_SceneBegin(s_probeRt[i]);
+        switch (i) {
+            case PR_RECT: C2D_DrawRectSolid(8, 8, 0.5f, 40, 40, UIC(0xFFFFFF, 255)); break;
+            case PR_SOLID:
+                if (gi >= 0) { C2D_SetTintMode(C2D_TintSolid); probe_glyph((C3D_Tex*)&f->tex, f, gi); }
+                break;
+            case PR_MULT:
+                if (gi >= 0) { C2D_SetTintMode(C2D_TintMult); probe_glyph((C3D_Tex*)&f->tex, f, gi); }
+                break;
+            case PR_A8:
+                if (gi >= 0 && s_diagA8ok) { C2D_SetTintMode(C2D_TintSolid); probe_glyph(&s_diagA8, f, gi); }
+                break;
+            case PR_SYS: {
+                TextStyle st = text_style(FONT_SYSTEM, 40, UIC(0xFFFFFF, 255));
+                st.flags = TX_NOSCALE;
+                sys_draw(6, 2, &st, "W");
+            } break;
+        }
+        C2D_Flush();
+    }
+    C2D_SetTintMode((C2D_TintMode)text_tint_mode());
+    s_probeDrawn = true;
+}
+
+static int probe_count(int i)
+{
+    C3D_SyncTextureCopy((u32*)s_probeTex[i].data, 0, (u32*)s_probeBuf, 0, PROBE_BYTES, 8);
+    GSPGPU_InvalidateDataCache(s_probeBuf, PROBE_BYTES);
+    int n = 0;
+    for (int p = 0; p < PROBE_SZ * PROBE_SZ; p++) {
+        const u8* px = s_probeBuf + p * 4;
+        if ((int)px[0] + px[1] + px[2] + px[3] > 200) n++;
+    }
+    return n;
+}
+
+// re-upload every atlas in another texture format
+static void atlases_reupload(GPU_TEXCOLOR fmt)
+{
+    s_atlasFmt = fmt;
+    for (int fi = FONT_DISPLAY; fi < FONT_COUNT; fi++) {
+        FontRt* r = &s_font[fi];
+        if (!r->ok) continue;
+        const FontData* d = r->d;
+        C3D_TexDelete(&r->tex);
+        if (r->hasGlow) C3D_TexDelete(&r->glow);
+        r->hasGlow = false;
+        if (!upload(&r->tex, d->rle, d->rleLen, d->atlasW, d->atlasH)) {
+            r->ok = false;
+            s_fallbacks++;
+            LOGW("font %s: re-upload failed, using the system font", d->id);
+            continue;
+        }
+        if (d->glowRle) r->hasGlow = upload(&r->glow, d->glowRle, d->glowRleLen, d->atlasW, d->atlasH);
+    }
+}
+
+static void apply_mode(int mode)
+{
+    if (mode == TM_A8 && s_atlasFmt != GPU_A8) atlases_reupload(GPU_A8);
+    s_forceSys = mode == TM_SYSTEM;
+    if (mode != s_textMode) LOGI("text: glyph path %s -> %s", kModeName[s_textMode], kModeName[mode]);
+    s_textMode = mode;
+}
+
+// after C3D_FrameEnd of the frame that called text_probe_draw()
+void text_probe_collect(void)
+{
+    if (!s_probeDrawn) return;
+    s_probeDrawn = false;
+    int r[PR_COUNT];
+    for (int i = 0; i < PR_COUNT; i++) r[i] = probe_count(i);
+    const char* when = s_probeStage == 0 ? "start-up" : "after 3D";
+    LOGI("text probe (%s): rect %d, %s solid %d, multiply %d, a8 %d, system %d", when, r[PR_RECT],
+         s_atlasFmt == GPU_A8 ? "a8" : "rgba8", r[PR_SOLID], r[PR_MULT], r[PR_A8], r[PR_SYS]);
+    const int need = 40;
+    int mode = -1;
+    if (r[PR_RECT] < 400) LOGW("text probe: the test drawing itself failed; keeping %s", kModeName[s_textMode]);
+    else if (r[PR_SOLID] > need) mode = s_atlasFmt == GPU_A8 ? TM_A8 : TM_SOLID;
+    else if (r[PR_MULT] > need) mode = TM_MULT;
+    else if (r[PR_A8] > need) mode = TM_A8;
+    else if (r[PR_SYS] > need) mode = TM_SYSTEM;
+    else LOGW("text probe: no glyph path produced pixels");
+    s_noPath = r[PR_RECT] >= 400 && mode < 0;
+    if (mode >= 0) apply_mode(mode);
+    s_probeStage++;
+    if (s_probeStage >= 2) { probe_free(); s_probeReady = false; }
+    if (s_probeStage >= 2 && s_forceSys) {
+        // the bitmap atlases will never be used: give their memory back
+        for (int fi = FONT_DISPLAY; fi < FONT_COUNT; fi++) {
+            FontRt* f = &s_font[fi];
+            if (!f->ok) continue;
+            C3D_TexDelete(&f->tex);
+            if (f->hasGlow) C3D_TexDelete(&f->glow);
+            f->hasGlow = false;
+            free(f->sub);
+            f->sub = NULL;
+            f->ok = false;
+        }
+    }
+}
+
+// Six rows on the bottom screen, each marked by 1..6 white squares, each drawing the same
+// letters through a different path. Shown only when the self-test found no working path,
+// or while L + R + Y are held.
 void text_diag_draw(void)
 {
-    if (!s_diagInit) diag_init();
+    if (!s_noPath && !((in.held & KEY_L) && (in.held & KEY_R) && (in.held & KEY_Y))) return;
+    diag_init();
     const u32 white = UIC(0xFFFFFF, 255);
     C2D_DrawRectSolid(0, 128, 0.5f, 320, 112, UIC(0x400000, 255));
     for (int r = 0; r < 6; r++) {
         float y = 132 + r * 18;
         for (int k = 0; k <= r; k++) C2D_DrawRectSolid(4 + k * 6, y + 5, 0.5f, 4, 4, white);
     }
-    // crop of the UI atlas around the row holding 'A'
     const FontRt* f = &s_font[FONT_UI];
     Tex3DS_SubTexture crop = { 160, 16, 0.0f, 1.0f - 48.0f / 256.0f, 160.0f / 256.0f, 1.0f - 64.0f / 256.0f };
     if (f->ok) {
@@ -950,17 +1127,17 @@ void text_diag_draw(void)
         C2D_DrawImageAt(img, 48, 132, 0.5f, NULL, 1.0f, 1.0f);                // 1: raw texture, no tint
         C2D_ImageTint t;
         C2D_PlainImageTint(&t, white, 1.0f);
+        C2D_SetTintMode(C2D_TintSolid);
         C2D_DrawImageAt(img, 48, 150, 0.5f, &t, 1.0f, 1.0f);                  // 2: solid white tint
         C2D_SetTintMode(C2D_TintMult);
-        C2D_PlainImageTint(&t, white, 1.0f);
         C2D_DrawImageAt(img, 48, 168, 0.5f, &t, 1.0f, 1.0f);                  // 3: multiply tint
-        C2D_SetTintMode(C2D_TintSolid);
+        C2D_SetTintMode((C2D_TintMode)text_tint_mode());
     }
     TextStyle st = text_style(FONT_UI, 14, white);
     st.flags = TX_NOSCALE;
     text_draw(48, 186, &st, "ABCabc123 engine");                              // 4: text engine
     st.font = FONT_SYSTEM;
-    text_draw(48, 204, &st, "ABCabc123 system");                              // 5: system font
+    sys_draw(48, 204, &st, "ABCabc123 system");                               // 5: system font
     if (s_diagChkOk) {
         Tex3DS_SubTexture full = { 64, 16, 0.0f, 1.0f, 1.0f, 0.0f };
         C2D_Image ci = { &s_diagChk, &full };
@@ -970,6 +1147,8 @@ void text_diag_draw(void)
         C2D_Image ai = { &s_diagA8, &crop };
         C2D_ImageTint t;
         C2D_PlainImageTint(&t, white, 1.0f);
+        C2D_SetTintMode(C2D_TintSolid);
         C2D_DrawImageAt(ai, 150, 222, 0.5f, &t, 1.0f, 1.0f);                  // 6b: A8 copy, white tint
+        C2D_SetTintMode((C2D_TintMode)text_tint_mode());
     }
 }

@@ -1,6 +1,7 @@
 // models.c - see models.h
 #include "render/models.h"
 #include "render/mesh.h"
+#include "world/city.h"
 #include "engine/log.h"
 #include <stdlib.h>
 #include <string.h>
@@ -208,76 +209,192 @@ void draw_spotlight(V3 pos, float r)
     dyn_flat_disc(v3(pos.x, pos.y + 0.05f, pos.z), r, 0xF8F0C0, A_GLOW);
 }
 
+// end point of a bone of length `len` hanging from `top`, rotated by pitch then roll
+static V3 bone_end(V3 top, float len, float pitch, float roll)
+{
+    float sr = sinf(roll), cr = cosf(roll);
+    return v3(top.x + len * sr, top.y - len * cr * cosf(pitch), top.z - len * cr * sinf(pitch));
+}
+
+static void head_dressing(const Mat34* hf, const PersonPose* p, bool fl)
+{
+    // eyes
+    part(hf, v3(-0.07f, 0.13f, 0.141f), 0, 0, v3(0.05f, 0.05f, 0.01f), 0x101010, false);
+    part(hf, v3(0.07f, 0.13f, 0.141f), 0, 0, v3(0.05f, 0.05f, 0.01f), 0x101010, false);
+    switch (p->hat) {
+        case 1: // cop cap
+            part(hf, v3(0, 0.26f, 0), 0, 0, v3(0.33f, 0.1f, 0.31f), p->hatColor, fl);
+            part(hf, v3(0, 0.26f, 0.16f), 0, 0, v3(0.3f, 0.03f, 0.14f), 0x111111, fl);
+            break;
+        case 2: // beanie
+            part(hf, v3(0, 0.21f, 0), 0, 0, v3(0.33f, 0.16f, 0.31f), p->hatColor, fl);
+            break;
+        case 3: // captain hat
+            part(hf, v3(0, 0.27f, 0), 0, 0, v3(0.42f, 0.05f, 0.4f), p->hatColor, fl);
+            part(hf, v3(0, 0.30f, 0), 0, 0, v3(0.3f, 0.16f, 0.28f), p->hatColor, fl);
+            part(hf, v3(0, 0.35f, 0.145f), 0, 0, v3(0.12f, 0.06f, 0.01f), 0xE8C040, false);
+            break;
+        case 4: // helmet
+            part(hf, v3(0, 0.15f, 0), 0, 0, v3(0.36f, 0.24f, 0.34f), p->hatColor, fl);
+            break;
+        default:
+            part(hf, v3(0, 0.25f, -0.01f), 0, 0, v3(0.32f, 0.09f, 0.3f), p->hair, fl);
+            part(hf, v3(0, 0.03f, -0.13f), 0, 0, v3(0.32f, 0.22f, 0.04f), p->hair, fl);
+            break;
+    }
+}
+
+// Characters are boxes on a small procedural rig. Every input is a continuous value
+// (callers smooth them), so poses blend instead of snapping:
+//  * walk cycle: thighs swing, knees bend in the swing phase, hips dip at full stride,
+//    shoulders counter-rotate, arms swing opposite to the legs, elbows bend when running
+//  * lean / roll into acceleration and turns, airborne tuck, landing squash, dodge-roll
+//    tumble, falling onto the back, cowering, sitting at a wheel, idle breathing
+// Near the camera (hi) limbs have two segments plus hands and feet.
 void draw_person(const PersonPose* p)
 {
     float s = p->scale > 0 ? p->scale : 1.0f;
     float lie = clampf(p->lie, 0, 1);
     float sit = clampf(p->sit, 0, 1);
-    Mat34 root;
-    mat34_trs(&root, v3(p->pos.x, p->pos.y + lie * 0.25f * s - sit * 0.35f * s, p->pos.z), p->yaw,
-              p->lean - lie * (PI_F * 0.5f), 0, v3(s, s, s));
-    if (p->shadow) draw_shadow(p->pos, 0.45f * s);
-
-    float sw = sinf(p->walk) * p->walkAmt;
     bool fl = p->flash;
+    if (p->shadow) {
+        V3 sp = p->pos;
+        if (p->air > 0.01f) sp.y = city_ground_y(sp.x, sp.z);   // stays on the ground under a jump
+        draw_shadow(sp, 0.45f * s * (1.0f - 0.35f * clampf(p->air, 0, 1)));
+    }
+
     if (p->lod) {
+        Mat34 root;
+        mat34_trs(&root, v3(p->pos.x, p->pos.y + lie * 0.25f * s - sit * 0.35f * s, p->pos.z), p->yaw,
+                  p->lean - lie * (PI_F * 0.5f), 0, v3(s, s, s));
         part(&root, v3(0, 0.85f, 0), sit * -1.4f, 0, v3(0.42f, -0.85f, 0.24f), p->pants, fl);
         part(&root, v3(0, 0.85f, 0), 0, 0, v3(0.72f, 0.62f, 0.3f), p->jacket, fl);
         part(&root, v3(0, 1.47f, 0), 0, 0, v3(0.3f, 0.36f, 0.28f), p->skin, fl);
         return;
     }
-    // legs (negative y scale = hang down from the hip)
-    float legL = sit > 0.5f ? -1.45f : sw * 0.65f;
-    float legR = sit > 0.5f ? -1.45f : -sw * 0.65f;
-    part(&root, v3(-0.13f, 0.85f, 0), legL, 0, v3(0.2f, -0.85f, 0.22f), p->pants, fl);
-    part(&root, v3(0.13f, 0.85f, 0), legR, 0, v3(0.2f, -0.85f, 0.22f), p->pants, fl);
-    // torso + head
-    part(&root, v3(0, 0.85f, 0), 0, 0, v3(0.5f, 0.62f, 0.3f), p->jacket, fl);
-    part(&root, v3(0, 1.47f, 0), 0, 0, v3(0.3f, 0.3f, 0.28f), p->skin, fl);
-    // eyes
-    part(&root, v3(-0.07f, 1.6f, 0.141f), 0, 0, v3(0.05f, 0.05f, 0.01f), 0x101010, false);
-    part(&root, v3(0.07f, 1.6f, 0.141f), 0, 0, v3(0.05f, 0.05f, 0.01f), 0x101010, false);
-    // hair / hats
-    switch (p->hat) {
-        case 1: // cop cap
-            part(&root, v3(0, 1.73f, 0), 0, 0, v3(0.33f, 0.1f, 0.31f), p->hatColor, fl);
-            part(&root, v3(0, 1.73f, 0.16f), 0, 0, v3(0.3f, 0.03f, 0.14f), 0x111111, fl);
-            break;
-        case 2: // beanie
-            part(&root, v3(0, 1.68f, 0), 0, 0, v3(0.33f, 0.16f, 0.31f), p->hatColor, fl);
-            break;
-        case 3: // captain hat
-            part(&root, v3(0, 1.74f, 0), 0, 0, v3(0.42f, 0.05f, 0.4f), p->hatColor, fl);
-            part(&root, v3(0, 1.77f, 0), 0, 0, v3(0.3f, 0.16f, 0.28f), p->hatColor, fl);
-            part(&root, v3(0, 1.82f, 0.145f), 0, 0, v3(0.12f, 0.06f, 0.01f), 0xE8C040, false);
-            break;
-        case 4: // helmet
-            part(&root, v3(0, 1.62f, 0), 0, 0, v3(0.36f, 0.24f, 0.34f), p->hatColor, fl);
-            break;
-        default:
-            part(&root, v3(0, 1.72f, -0.01f), 0, 0, v3(0.32f, 0.09f, 0.3f), p->hair, fl);
-            part(&root, v3(0, 1.5f, -0.13f), 0, 0, v3(0.32f, 0.22f, 0.04f), p->hair, fl);
-            break;
-    }
-    // arms
+
+    float A = clampf(p->walkAmt, 0, 1.6f);
+    float run = clampf(p->run, 0, 1);
+    float air = clampf(p->air, 0, 1) * (1.0f - lie);
+    float land = clampf(p->land, 0, 1);
     float up = clampf(p->armsUp, 0, 1);
-    float armL = -sw * 0.7f - up * 2.7f - sit * 0.9f;
-    float armR = sw * 0.7f - clampf(p->punch, 0, 1) * 1.55f - up * 2.7f - sit * 0.9f;
-    part(&root, v3(-0.33f, 1.42f, 0), armL, 0.08f, v3(0.14f, -0.6f, 0.14f), p->jacket, fl);
-    part(&root, v3(0.33f, 1.42f, 0), armR, -0.08f, v3(0.14f, -0.6f, 0.14f), p->jacket, fl);
+    float pn = clampf(p->punch, 0, 1);
+    float tuck = clampf(sinf(clampf(p->spin, 0, TAU_F) * 0.5f) * 1.6f, 0, 1);
+    float sw = sinf(p->walk), cw = cosf(p->walk);
+    float still = 1.0f - clampf(A * 3.0f, 0, 1);
+
+    // ---- root: the lean pivots at the feet, the dodge roll tumbles around the hips
+    float piv = p->spin != 0.0f ? 0.55f : 0.0f;
+    Mat34 rootA, root;
+    mat34_trs(&rootA, v3(p->pos.x, p->pos.y + (lie * 0.25f - sit * 0.35f + piv) * s, p->pos.z), p->yaw,
+              p->lean + p->spin - lie * (PI_F * 0.5f), p->roll * (1.0f - lie), v3(s, s, s));
+    if (piv != 0.0f) {
+        Mat34 off;
+        mat34_trs(&off, v3(0, -piv, 0), 0, 0, 0, v3(1, 1, 1));
+        mat34_mul(&root, &rootA, &off);
+    } else root = rootA;
+
+    // ---- legs: thighs swing (+ = back), knees bend while the leg travels forward
+    float thAmp = 0.5f + 0.28f * run;
+    float thL = sw * thAmp * A, thR = -sw * thAmp * A;
+    float kAmp = 0.65f + 0.75f * run;
+    float knL = A * (0.08f + kAmp * maxf(0, -cw)), knR = A * (0.08f + kAmp * maxf(0, cw));
+    float bob = -A * (0.022f + 0.045f * run) * sw * sw - 0.1f * land;
+    thL -= 0.4f * land; thR -= 0.4f * land; knL += 0.8f * land; knR += 0.8f * land;
+    thL = lerpf(thL, -0.55f, air); thR = lerpf(thR, 0.1f, air);
+    knL = lerpf(knL, 1.1f, air);   knR = lerpf(knR, 0.6f, air);
+    thL = lerpf(thL, -1.3f, tuck); thR = lerpf(thR, -1.3f, tuck);
+    knL = lerpf(knL, 1.9f, tuck);  knR = lerpf(knR, 1.9f, tuck);
+    thL = lerpf(thL, -1.45f, sit); thR = lerpf(thR, -1.45f, sit);
+    knL = lerpf(knL, 1.45f, sit);  knR = lerpf(knR, 1.45f, sit);
+    knL += 0.2f * lie; knR += 0.2f * lie;
+    float splay = 0.16f * lie + 0.05f * air;
+    float hipY = 0.85f + bob;
+    u32 shoe = rgb_lerp(p->pants, 0x1E1E22, 0.65f);
+    if (p->hi) {
+        V3 hl = v3(-0.13f, hipY, 0), hr = v3(0.13f, hipY, 0);
+        part(&root, hl, thL, -splay, v3(0.2f, -0.43f, 0.22f), p->pants, fl);
+        part(&root, hr, thR, splay, v3(0.2f, -0.43f, 0.22f), p->pants, fl);
+        V3 kl = bone_end(hl, 0.42f, thL, -splay), kr = bone_end(hr, 0.42f, thR, splay);
+        part(&root, kl, thL + knL, -splay, v3(0.18f, -0.37f, 0.2f), p->pants, fl);
+        part(&root, kr, thR + knR, splay, v3(0.18f, -0.37f, 0.2f), p->pants, fl);
+        V3 al = bone_end(kl, 0.36f, thL + knL, -splay), ar = bone_end(kr, 0.36f, thR + knR, splay);
+        float fpL = (thL + knL) * 0.3f, fpR = (thR + knR) * 0.3f;
+        part(&root, v3(al.x, al.y, al.z + 0.05f), fpL, 0, v3(0.17f, -0.08f, 0.29f), shoe, fl);
+        part(&root, v3(ar.x, ar.y, ar.z + 0.05f), fpR, 0, v3(0.17f, -0.08f, 0.29f), shoe, fl);
+    } else {
+        part(&root, v3(-0.13f, hipY, 0), thL + knL * 0.4f, -splay, v3(0.2f, -0.85f, 0.22f), p->pants, fl);
+        part(&root, v3(0.13f, hipY, 0), thR + knR * 0.4f, splay, v3(0.2f, -0.85f, 0.22f), p->pants, fl);
+    }
+
+    // ---- torso: counter-rotates against the stride, breathes when standing
+    float twist = sw * 0.11f * A * (1.0f - 0.4f * tuck);
+    float breath = 0.014f * sinf(p->idle * 2.3f) * still;
+    Mat34 tl, torso;
+    mat34_trs(&tl, v3(0, hipY, 0), twist, 0.06f * run * A + 0.25f * tuck, 0, v3(1, 1, 1));
+    mat34_mul(&torso, &root, &tl);
+    float th = 0.62f * (1.0f + breath);
+    part(&torso, v3(0, 0, 0), 0, 0, v3(0.5f, th, 0.3f), p->jacket, fl);
+    // head steadies itself against the twist and a little against the lean
+    Mat34 hl2, head;
+    float sway = 0.03f * sinf(p->idle * 0.9f) * still;
+    mat34_trs(&hl2, v3(0, th, 0), -twist * 0.8f + sway, -p->lean * 0.35f - 0.06f * run * A, 0, v3(1, 1, 1));
+    mat34_mul(&head, &torso, &hl2);
+    part(&head, v3(0, 0, 0), 0, 0, v3(0.3f, 0.3f, 0.28f), p->skin, fl);
+    head_dressing(&head, p, fl);
+
+    // ---- arms: swing opposite to the legs; punches, cowering, steering, balance
+    float arAmp = 0.42f + 0.38f * run;
+    float aL = -sw * arAmp * A, aR = sw * arAmp * A;
+    float elbow = -(0.18f + 0.1f * A + 0.75f * run * minf(A, 1.0f));
+    float eL = elbow, eR = elbow;
+    float idleSw = sinf(p->idle * 1.6f) * 0.05f * still;
+    aL += idleSw; aR -= idleSw;
+    if (p->punchArm) { aL = lerpf(aL, -1.55f, pn); eL = lerpf(eL, -0.05f, pn); }
+    else             { aR = lerpf(aR, -1.55f, pn); eR = lerpf(eR, -0.05f, pn); }
+    aL = lerpf(aL, -2.7f, up);  aR = lerpf(aR, -2.7f, up);
+    eL = lerpf(eL, -1.1f, up);  eR = lerpf(eR, -1.1f, up);
+    aL = lerpf(aL, -0.95f, sit); aR = lerpf(aR, -0.95f, sit);
+    eL = lerpf(eL, -0.45f, sit); eR = lerpf(eR, -0.45f, sit);
+    aL = lerpf(aL, -0.8f, air * 0.6f); aR = lerpf(aR, -0.45f, air * 0.6f);
+    aL -= 0.35f * land; aR -= 0.35f * land;
+    aL = lerpf(aL, -0.8f, tuck); aR = lerpf(aR, -0.8f, tuck);
+    eL = lerpf(eL, -1.6f, tuck); eR = lerpf(eR, -1.6f, tuck);
+    float out = 0.07f + 1.15f * lie + 0.4f * air;
+    V3 sl = v3(-0.33f, 0.57f * (1.0f + breath), 0), sr = v3(0.33f, 0.57f * (1.0f + breath), 0);
+    Mat34 armR;     // frame at the weapon hand's last bone
+    float handR;
+    if (p->hi) {
+        part(&torso, sl, aL, -out, v3(0.14f, -0.31f, 0.14f), p->jacket, fl);
+        part(&torso, sr, aR, out, v3(0.14f, -0.31f, 0.14f), p->jacket, fl);
+        V3 el = bone_end(sl, 0.3f, aL, -out), er = bone_end(sr, 0.3f, aR, out);
+        part(&torso, el, aL + eL, -out, v3(0.125f, -0.27f, 0.125f), p->jacket, fl);
+        part(&torso, er, aR + eR, out, v3(0.125f, -0.27f, 0.125f), p->jacket, fl);
+        V3 wl = bone_end(el, 0.26f, aL + eL, -out), wr = bone_end(er, 0.26f, aR + eR, out);
+        part(&torso, wl, aL + eL, -out, v3(0.1f, -0.1f, 0.11f), p->skin, fl);
+        part(&torso, wr, aR + eR, out, v3(0.1f, -0.1f, 0.11f), p->skin, fl);
+        Mat34 lp;
+        mat34_trs(&lp, er, 0, aR + eR, out, v3(1, 1, 1));
+        mat34_mul(&armR, &torso, &lp);
+        handR = -0.3f;
+    } else {
+        part(&torso, sl, aL + eL * 0.5f, -out, v3(0.14f, -0.6f, 0.14f), p->jacket, fl);
+        part(&torso, sr, aR + eR * 0.5f, out, v3(0.14f, -0.6f, 0.14f), p->jacket, fl);
+        Mat34 lp;
+        mat34_trs(&lp, sr, 0, aR + eR * 0.5f, out, v3(1, 1, 1));
+        mat34_mul(&armR, &torso, &lp);
+        handR = -0.6f;
+    }
     // held weapon at the right hand
     if (p->held != W_FISTS) {
-        Mat34 arm, lp, w;
-        mat34_trs(&lp, v3(0.33f, 1.42f, 0), 0, armR, -0.08f, v3(1, 1, 1));
-        mat34_mul(&arm, &root, &lp);
-        Mat34 wl;
+        Mat34 wl2, w;
         switch (p->held) {
-            case W_BAT:      mat34_trs(&wl, v3(0, -0.55f, 0.02f), 0, 0, 0, v3(0.09f, -0.85f, 0.09f)); break;
-            case W_BATON:    mat34_trs(&wl, v3(0, -0.55f, 0.02f), 0, 0, 0, v3(0.07f, -0.6f, 0.07f)); break;
-            case W_CONFETTI: mat34_trs(&wl, v3(0, -0.62f, -0.1f), 0, -PI_F * 0.5f, 0, v3(0.2f, 0.55f, 0.2f)); break;
-            default:         mat34_trs(&wl, v3(0, -0.62f, 0.0f), 0, -PI_F * 0.5f, 0, v3(0.1f, 0.32f, 0.14f)); break;
+            case W_BAT:      mat34_trs(&wl2, v3(0, handR + 0.05f, 0.02f), 0, 0, 0, v3(0.09f, -0.85f, 0.09f)); break;
+            case W_BATON:    mat34_trs(&wl2, v3(0, handR + 0.05f, 0.02f), 0, 0, 0, v3(0.07f, -0.6f, 0.07f)); break;
+            case W_CONFETTI: mat34_trs(&wl2, v3(0, handR - 0.02f, -0.1f), 0, -PI_F * 0.5f, 0, v3(0.2f, 0.55f, 0.2f)); break;
+            default:         mat34_trs(&wl2, v3(0, handR - 0.02f, 0.0f), 0, -PI_F * 0.5f, 0, v3(0.1f, 0.32f, 0.14f)); break;
         }
-        mat34_mul(&w, &arm, &wl);
+        mat34_mul(&w, &armR, &wl2);
         dyn_box(&w, fl ? 0xFFFFFF : weapon_def(p->held)->color, p->held == W_BATON ? A_GLOW : A_SOLID);
     }
 }

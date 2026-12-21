@@ -3,6 +3,7 @@
 #include "ui/ui2d.h"
 #include "ui/hud.h"
 #include "ui/minimap.h"
+#include "ui/ease.h"
 #include "game.h"
 #include "engine/input.h"
 #include "engine/config.h"
@@ -30,6 +31,7 @@ static int    s_teleIdx, s_spawnType;
 static int    s_card = 7, s_next = 0, s_bet = 25, s_hilo;
 static char   s_hiloMsg[64];
 static int    s_finalMission;
+static float  s_openAt = -10.0f, s_closeAt = -10.0f;   // UI clock stamps for the overlay fades
 
 #define C_TEXT  UIC(0xF0F0FF, 255)
 #define C_DIM   UIC(0x9AA0C8, 255)
@@ -51,13 +53,19 @@ void menus_open(int m)
     if (m == MENU_MAP || (m == MENU_PHONE && s_tab == 0)) { s_panX = g.pl.pos.x; s_panZ = g.pl.pos.z; }
     if (m == MENU_CASINO) { s_hilo = 0; snprintf(s_hiloMsg, sizeof s_hiloMsg, "Pick a bet, then deal."); }
     if (m == MENU_RESULT) s_finalMission = mission_current() == g_missionCount - 1;
-    if (m != MENU_NONE) audio_sfx(SFX_BLIP, 0.6f, 0);
+    if (m != MENU_NONE) {
+        audio_sfx(SFX_BLIP, 0.6f, 0);
+        ui_fade_kick(2, 0.16f);
+        if (m != MENU_REMAP) s_openAt = ui_time();
+    }
 }
 
 static void close_menu(void)
 {
     if (s_menu == MENU_PHONE || s_menu == MENU_SETTINGS_STANDALONE) config_save();
     s_menu = MENU_NONE;
+    s_closeAt = ui_time();
+    ui_fade_kick(2, 0.16f);
 }
 
 // ------------------------------------------------------------------ settings
@@ -332,10 +340,10 @@ static void phone_system(bool draw)
 
 static void phone_update(void)
 {
-    if (in.down & (KEY_L | KEY_ZL)) { s_tab = (s_tab + 5) % 6; memset(&s_list, 0, sizeof s_list); audio_sfx(SFX_SELECT, 0.6f, 0); }
-    if (in.down & (KEY_R | KEY_ZR)) { s_tab = (s_tab + 1) % 6; memset(&s_list, 0, sizeof s_list); audio_sfx(SFX_SELECT, 0.6f, 0); }
+    if (in.down & (KEY_L | KEY_ZL)) { s_tab = (s_tab + 5) % 6; memset(&s_list, 0, sizeof s_list); audio_sfx(SFX_SELECT, 0.6f, 0); ui_fade_kick(2, 0.12f); }
+    if (in.down & (KEY_R | KEY_ZR)) { s_tab = (s_tab + 1) % 6; memset(&s_list, 0, sizeof s_list); audio_sfx(SFX_SELECT, 0.6f, 0); ui_fade_kick(2, 0.12f); }
     for (int i = 0; i < 6; i++)
-        if (touch_hit(2 + i * 53, 2, 51, 26)) { s_tab = i; memset(&s_list, 0, sizeof s_list); audio_sfx(SFX_SELECT, 0.6f, 0); }
+        if (touch_hit(2 + i * 53, 2, 51, 26) && s_tab != i) { s_tab = i; memset(&s_list, 0, sizeof s_list); audio_sfx(SFX_SELECT, 0.6f, 0); ui_fade_kick(2, 0.12f); }
     if ((in.down & (KEY_B | KEY_START)) && s_tab != 4) { close_menu(); return; }
     if ((in.down & KEY_START) && s_tab == 4) { close_menu(); return; }
     switch (s_tab) {
@@ -762,28 +770,44 @@ void menus_draw_bottom(void)
     }
 }
 
+static u8 s_lastDim = 90;
+
 void menus_draw_top(void)
 {
+    float now = ui_time();
+    if (s_menu == MENU_NONE) {
+        // the veil eases away after a menu closes
+        float t = (now - s_closeAt) / 0.22f;
+        if (t >= 0 && t < 1) ui_dim(400, 240, (u8)(s_lastDim * (1.0f - t) * (1.0f - t)));
+        return;
+    }
+    // everything eases in: the dim deepens, titles rise and fade up
+    float k = ease_out_cubic((now - s_openAt) / 0.24f);
+    float rise = (1.0f - k) * 14.0f;
+    u8 ta = (u8)(255.0f * k);
     switch (s_menu) {
-        case MENU_NONE: return;
         case MENU_RESULT:
-            ui_dim(400, 240, 110);
-            ui_text_shadow(200, 86, 1.2f, UIC(0x70FF90, 255), AL_CENTER, "MISSION PASSED");
-            ui_text_shadow(200, 126, 0.6f, UIC(0xFFFFFF, 255), AL_CENTER, "+$%d", mission_last_reward());
+            s_lastDim = 110;
+            ui_dim(400, 240, (u8)(110 * k));
+            ui_text_shadow(200, 86 + rise, 1.2f, UIC(0x70FF90, ta), AL_CENTER, "MISSION PASSED");
+            ui_text_shadow(200, 126 + rise * 1.5f, 0.6f, UIC(0xFFFFFF, ta), AL_CENTER, "+$%d", mission_last_reward());
             break;
         case MENU_FAILED:
-            ui_dim(400, 240, 120);
-            ui_text_shadow(200, 86, 1.2f, UIC(0xFF5050, 255), AL_CENTER, "MISSION FAILED");
-            ui_text_shadow(200, 126, 0.5f, UIC(0xFFFFFF, 255), AL_CENTER, "%s", mission_fail_reason());
+            s_lastDim = 120;
+            ui_dim(400, 240, (u8)(120 * k));
+            ui_text_shadow(200, 86 + rise, 1.2f, UIC(0xFF5050, ta), AL_CENTER, "MISSION FAILED");
+            ui_text_shadow(200, 126 + rise * 1.5f, 0.5f, UIC(0xFFFFFF, ta), AL_CENTER, "%s", mission_fail_reason());
             break;
         case MENU_KO:
-            ui_dim(400, 240, 140);
-            ui_text_shadow(200, 96, 1.3f, g.pl.state == PL_NABBED ? UIC(0x80A0FF, 255) : UIC(0xFF8060, 255), AL_CENTER,
+            s_lastDim = 140;
+            ui_dim(400, 240, (u8)(140 * k));
+            ui_text_shadow(200, 96 + rise, 1.3f, g.pl.state == PL_NABBED ? UIC(0x80A0FF, ta) : UIC(0xFF8060, ta), AL_CENTER,
                            "%s", g.pl.state == PL_NABBED ? "NABBED!" : "KNOCKED OUT");
             break;
         default:
-            ui_dim(400, 240, 90);
-            ui_text_shadow(200, 104, 0.9f, UIC(0xFFFFFF, 255), AL_CENTER, "%s",
+            s_lastDim = 90;
+            ui_dim(400, 240, (u8)(90 * k));
+            ui_text_shadow(200, 104 + rise, 0.9f, UIC(0xFFFFFF, ta), AL_CENTER, "%s",
                            s_menu == MENU_PHONE ? "PAUSED" : s_menu == MENU_SHOP ? "Vesper Mart" : s_menu == MENU_CASINO ? "The Lucky Lobster" :
                            s_menu == MENU_DEBUG ? "DEBUG" : s_menu == MENU_MAP ? "Port Vesper" : "");
             break;

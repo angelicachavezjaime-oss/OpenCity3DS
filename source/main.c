@@ -38,6 +38,9 @@
 
 #define POOL_VERTS (76 * 3600)
 #define STEP       (1.0f / 30.0f)
+#define VBLANK     (1.0f / 59.8261f)   // 3DS display refresh period
+
+static inline float ticks_s(u64 t) { return (float)((double)t / (double)SYSCLOCK_ARM11); }
 
 enum { ST_BOOT, ST_LOADING, ST_TITLE, ST_CREATOR, ST_GAME, ST_CREDITS, ST_TEXTTEST, ST_FATAL };
 
@@ -63,7 +66,6 @@ static float s_fps = 30, s_frameMs, s_updMs, s_cpuMs, s_graph[64];
 static int   s_graphI;
 static float s_drawDist = 165.0f, s_dynDraw = 165.0f;
 static int   s_slowFrames, s_fastFrames;
-static float s_acc;
 
 static const V3 kTitleCenter = { 17 * 64.0f + 32.0f, 22.0f, 15 * 64.0f + 32.0f };
 
@@ -127,9 +129,9 @@ static void enter_game(void)
     }
     // stream the neighborhood before the first frame
     city_stream(g.pl.pos, s_drawDist + 64.0f, 64);
-    s_acc = 0;
     s_state = ST_GAME;
     C3D_FrameRate(30.0f);
+    ui_fade_kick(3, 0.6f);
 }
 
 static void go_title(void)
@@ -152,6 +154,7 @@ static void go_title(void)
     s_titleAge = 0;
     s_state = ST_TITLE;
     C3D_FrameRate(60.0f);
+    ui_fade_kick(3, 0.5f);
 }
 
 static void game_step(float dt, float slider)
@@ -211,26 +214,27 @@ static void game_frame_logic(float frameDt, float slider)
     if (menus_current() != MENU_NONE) {
         menus_update(frameDt);
         audio_engine(false, 0);
-        s_acc = 0;
     } else {
-        s_acc += frameDt;
-        int steps = 0;
+        // Advance the world by exactly this frame's duration, in 1-3 equal steps. (A fixed
+        // 1/30 s step against a frame clock of 33/34 ms gave 0 steps on some frames and 2 on
+        // the next, which made everything stutter.)
+        int steps = (int)(frameDt / STEP + 0.5f);
+        if (steps < 1) steps = 1;
+        if (steps > 3) steps = 3;
+        float h = minf(frameDt / (float)steps, STEP * 1.6f);
         u32 keepDown = in.down, keepUp = in.up;
         bool keepTouch = in.touchDown;
-        while (s_acc >= STEP && steps < 3) {
-            game_step(STEP, slider);
-            s_acc -= STEP;
-            steps++;
+        for (int k = 0; k < steps; k++) {
+            game_step(h, slider);
             // input edges belong to the first step only
             in.down = 0; in.up = 0; in.touchDown = false;
         }
-        if (steps == 3) s_acc = 0;
         // restore edges for the bottom-screen buttons drawn later this frame
         in.down = keepDown; in.up = keepUp; in.touchDown = keepTouch;
     }
     switch (menus_request()) {
         case REQ_QUIT_TITLE: go_title(); break;
-        case REQ_CREDITS_END: credits_reset(true); s_state = ST_CREDITS; C3D_FrameRate(60.0f); break;
+        case REQ_CREDITS_END: credits_reset(true); s_state = ST_CREDITS; C3D_FrameRate(60.0f); ui_fade_kick(3, 0.6f); break;
         case REQ_TEXTTEST: text_test_reset(); s_state = ST_TEXTTEST; C3D_FrameRate(60.0f); break;
         default: break;
     }
@@ -309,9 +313,9 @@ static void draw_world_scene(float slider, bool withEntities, const PersonPose* 
     gfx3d_frame_prepare(&cam, &env);
     city_draw_dynamic(g.time + s_appT);
     if (withEntities) {
+        player_draw();          // first: a full dynamic buffer drops far things, never the player
         vehicles_draw();
         peds_draw();
-        player_draw();
         combat_draw();
         mission_draw();
         side_draw();
@@ -393,6 +397,7 @@ static void render_frame(void)
             gfx3d_draw_dynamic();
             gfx3d_eye_end();
             ui_prepare();
+            if (eye == 0 && text_probe_wanted()) text_probe_draw();
             C2D_SceneBegin(top);
         } else if (showcase) {
             // 2D backdrop first (no depth writes), then the 3D model on top, then the overlay
@@ -405,6 +410,7 @@ static void render_frame(void)
             gfx3d_draw_dynamic();
             gfx3d_eye_end();
             ui_prepare();
+            if (eye == 0 && text_probe_wanted()) text_probe_draw();
             C2D_SceneBegin(top);
         } else {
             ui_prepare();
@@ -422,6 +428,7 @@ static void render_frame(void)
             case ST_FATAL:   ui_text(200, 100, 0.6f, UIC(0xFF6060, 255), AL_CENTER, "Something went wrong"); break;
         }
         draw_profiler();
+        ui_fade_draw(0, 400, 240);
         C2D_Flush();
     }
     ui_prepare();
@@ -446,9 +453,11 @@ static void render_frame(void)
             ui_text(160, 200, 0.45f, UIC(0xFFD040, 255), AL_CENTER, "Press START to exit");
             break;
     }
+    ui_fade_draw(1, 320, 240);
     text_diag_draw();
     C2D_Flush();
     C3D_FrameEnd(0);
+    text_probe_collect();
 }
 
 // ------------------------------------------------------------------ main
@@ -469,6 +478,13 @@ int main(int argc, char** argv)
     aptHook(&s_hook, apt_hook, NULL);
 
     ui_init();
+    // text self-test: draw test glyphs off-screen and keep the path that shows pixels
+    text_probe_prepare();
+    C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
+    ui_prepare();
+    text_probe_draw();
+    C3D_FrameEnd(0);
+    text_probe_collect();
     input_init();
     config_defaults();
     config_load();
@@ -487,12 +503,14 @@ int main(int argc, char** argv)
     s_state = ST_BOOT;
     C3D_FrameRate(60.0f);
 
-    u64 last = osGetTime();
+    u64 lastTick = svcGetSystemTick();
     while (aptMainLoop()) {
         u64 tFrame = svcGetSystemTick();
-        u64 now = osGetTime();
-        float frameDt = (now - last) / 1000.0f;
-        last = now;
+        float frameDt = ticks_s(tFrame - lastTick);
+        lastTick = tFrame;
+        // snap to whole display refreshes so timer noise never shows up as uneven motion
+        float nv = roundf(frameDt / VBLANK);
+        if (nv >= 1.0f && fabsf(frameDt - nv * VBLANK) < 0.0025f) frameDt = nv * VBLANK;
         if (frameDt > 0.25f) frameDt = 0.25f;
         if (frameDt < 0.001f) frameDt = 0.001f;
         s_appT += frameDt;
@@ -510,7 +528,11 @@ int main(int argc, char** argv)
                 if (boot_update(frameDt)) { s_state = ST_LOADING; loading_reset(); }
                 break;
             case ST_LOADING:
-                if (!s_loadDone) loading_step();
+                if (!s_loadDone) {
+                    u64 t0 = svcGetSystemTick();
+                    do loading_step();
+                    while (!s_loadDone && s_state == ST_LOADING && ticks_s(svcGetSystemTick() - t0) < 0.010f);
+                }
                 else { s_loadDoneT += frameDt; if (s_loadDoneT > 0.9f) go_title(); }
                 loading_update(frameDt);
                 break;
@@ -538,9 +560,10 @@ int main(int argc, char** argv)
                             camera_orbit(v3(city_poi_door(POI_DEPOT).x - 9.0f, 1.0f, city_poi_door(POI_DEPOT).z), 3.6f, 1.7f, 0.5f);
                             g.timeOfDay = 9.0f;
                             s_state = ST_CREATOR;
+                            ui_fade_kick(3, 0.4f);
                             break;
                         case TITLE_OPTIONS: menus_open(MENU_SETTINGS_STANDALONE); break;
-                        case TITLE_CREDITS: credits_reset(false); s_state = ST_CREDITS; break;
+                        case TITLE_CREDITS: credits_reset(false); s_state = ST_CREDITS; ui_fade_kick(3, 0.4f); break;
                         default: break;
                     }
                 }

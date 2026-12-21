@@ -18,7 +18,16 @@ font as a guaranteed fallback.
   generated file is committed, so builds need neither Pillow nor the TTFs.
   Run `make fonts` after changing a font.
 * At start-up, `text_init()` decodes each atlas, swizzles it into the PICA tiled layout
-  (8×8 tiles, Morton order, rows bottom-up) and uploads it as a `GPU_A8` texture.
+  (8×8 tiles, Morton order, rows bottom-up) and uploads it as an RGBA8 texture with every
+  channel set to the glyph coverage.
+* **Self-test.** Right after that, and once more after the first 3D frame, the engine draws
+  a test glyph four ways (RGBA8 + solid tint, RGBA8 + multiply tint, A8 + solid tint, system
+  font) into small off-screen textures, copies the pixels back and counts them. It keeps the
+  first way that really produced pixels and logs every count (`text probe (...)` lines in
+  `log.txt`). If none works, a diagnostic strip appears on the bottom screen (it can also be
+  shown any time by holding L + R + Y).
+* The 2D layer restores standard alpha blending before every pass (`ui_prepare()`); the 3D
+  pass draws opaque, and citro2d never sets blending itself.
 * Each glyph is a citro2d image with its own 4-corner tint. That's what makes gradients,
   per-letter alpha, wave, shake and typewriter effects cheap.
 * If a font texture can't be created, the font is marked failed. Its text falls back to

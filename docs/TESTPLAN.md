@@ -115,3 +115,19 @@ If Luma shows an exception screen, press **A** to save a crash dump in `sdmc:/lu
 90. Text Lab page 5 with the 3D slider up: the four DEPTH lines sit at visibly different depths.
 91. Stereo on, title and boot: text is crisp in both eyes, with no garbage in the right eye during boot.
 92. Log file: font load lines (4 fonts, glyph counts) at boot; text stats (peak glyphs) at exit.
+
+## Feel and polish
+93. Walk, then sprint, in circles: motion is even every frame (no stutter); the body leans into
+    turns, knees bend and elbows pump when sprinting; starting and stopping ease in and out.
+94. Jump off a ledge: the legs tuck in the air, the landing squashes, the camera dips, dust puffs.
+95. Dodge roll (Y): the character tumbles forward once. Punch repeatedly: the arms alternate.
+96. Get knocked down: the fall takes a moment (no snap); getting up blends back.
+97. Drive and brake hard: the nose dives, the body rolls out of turns and settles with a small
+    sway; on the scooter the rider leans into turns with the bike. Gears can be heard shifting.
+98. Run past a wall with the camera behind you: the camera slides in at once and eases back out.
+    Lock on (L): the camera frames you and the target. Hold R: it glides to the shoulder and back.
+99. Open and close the phone: the top screen dims and the title rises; the bottom screen fades.
+    Lists: the highlight slides between rows. Title menu: a pointer glides between buttons.
+100. Take damage: a light chip on the health bar shows the loss, then drains. Below 30% health
+     the screen edges pulse red. A new wanted star pops in. Switching weapons slides the name in.
+101. Log file: two `text probe` lines (start-up and after 3D) with pixel counts per path.

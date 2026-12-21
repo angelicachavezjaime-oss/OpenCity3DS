@@ -67,7 +67,16 @@ const char* text_font_name(int font);
 void  text_set_size_option(int opt);   // 0 small, 1 normal, 2 large
 float text_size_mul(void);
 void  text_stats(int* glyphs, int* peak, int* sysPeak, int* fallbacks);
-void  text_diag_draw(void);           // temporary hardware diagnostic strip (bottom screen)
+// Start-up self-test: picks the glyph drawing path that really shows pixels on this console.
+enum { TM_SOLID, TM_MULT, TM_A8, TM_SYSTEM, TM_COUNT };
+int   text_mode(void);
+const char* text_mode_name(int mode);
+int   text_tint_mode(void);            // C2D_TintMode the 2D layer should use
+void  text_probe_prepare(void);        // outside frames: allocates the test targets
+void  text_probe_draw(void);           // inside a frame, after ui_prepare()
+void  text_probe_collect(void);        // after C3D_FrameEnd() of that frame
+bool  text_probe_wanted(void);         // true until the after-3D probe has run
+void  text_diag_draw(void);            // diagnostic strip (only when no path works, or L+R+Y)
 
 // debug text test screen
 void  text_test_reset(void);

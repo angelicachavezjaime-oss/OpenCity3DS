@@ -16,6 +16,26 @@
 
 #define JUMP_TAP 0.20f
 
+// smoothed pose inputs for the player's rig (see draw_person)
+typedef struct {
+    float walkAmt, run, lean, roll, punch, land, air, lie, arms, idle;
+    float prevSpd, prevYaw, fallV, attackPrev;
+    int   punchArm;
+    bool  wasGround;
+} PlayerAnim;
+static PlayerAnim s_pa;
+
+// eased turn toward an angle, never faster than maxRate rad/s
+static float turn_toward(float a, float target, float rate, float maxRate, float dt)
+{
+    float d = wrap_pi(target - a);
+    float step = d * smooth_k(rate, dt);
+    float lim = maxRate * dt;
+    if (step > lim) step = lim;
+    if (step < -lim) step = -lim;
+    return wrap_pi(a + step);
+}
+
 void player_reset(V3 pos, float yaw)
 {
     Player* p = &g.pl;
@@ -36,6 +56,9 @@ void player_reset(V3 pos, float yaw)
     p->sprintLatched = false;
     p->lastSafe = p->pos;
     p->onGround = true;
+    memset(&s_pa, 0, sizeof s_pa);
+    s_pa.prevYaw = yaw;
+    s_pa.wasGround = true;
     audio_engine(false, 0);
     camera_reset();
 }
@@ -273,10 +296,16 @@ static void update_foot(float dt)
     if (p->aiming) speed = mag * 1.8f;
     if (stunned) speed = 0;
     V3 wantVel = v3_scale(v3_norm(move), speed);
-    if (p->rollT > 0) { p->rollT -= dt; wantVel = v3_scale(p->rollDir, 9.0f); }
+    float cur = len2d(p->vel.x, p->vel.z);
+    // eased acceleration: quick to respond, no robotic linear ramp; stops a touch faster
+    float rate = p->onGround ? (speed > cur + 0.1f ? 14.0f : 16.0f) : 2.2f;
+    if (p->rollT > 0) { p->rollT -= dt; wantVel = v3_scale(p->rollDir, 9.0f); rate = 22.0f; }
     float acc = p->onGround ? 40.0f : 8.0f;
-    p->vel.x = approachf(p->vel.x, wantVel.x, acc * dt);
-    p->vel.z = approachf(p->vel.z, wantVel.z, acc * dt);
+    float kx = (wantVel.x - p->vel.x) * smooth_k(rate, dt), kz = (wantVel.z - p->vel.z) * smooth_k(rate, dt);
+    float kl = len2d(kx, kz), kmax = acc * 1.4f * dt;
+    if (kl > kmax) { kx *= kmax / kl; kz *= kmax / kl; }
+    p->vel.x += kx;
+    p->vel.z += kz;
 
     // facing
     if (p->aiming) {
@@ -291,9 +320,10 @@ static void update_foot(float dt)
         p->vel.x = approachf(p->vel.x, 0, acc * dt);
         p->vel.z = approachf(p->vel.z, 0, acc * dt);
     } else if (p->lock >= 0) {
-        p->yaw = approach_angle(p->yaw, yaw_to(p->pos, g.ped[p->lock].pos), 10.0f * dt);
+        p->yaw = turn_toward(p->yaw, yaw_to(p->pos, g.ped[p->lock].pos), 14.0f, 10.0f, dt);
     } else if (mag > 0.15f && p->rollT <= 0) {
-        p->yaw = approach_angle(p->yaw, atan2f(move.x, move.z), 12.0f * dt);
+        // eased turning: fast for big changes, soft at the end (no constant-speed swivel)
+        p->yaw = turn_toward(p->yaw, atan2f(move.x, move.z), p->onGround ? 15.0f : 6.0f, 13.0f, dt);
     }
 
     // attack with ~6 frame input buffer; ranged weapons auto-fire while held
@@ -377,7 +407,8 @@ static void update_drive(float dt)
     float thr = act_held(ACT_GAS) ? 1.0f : 0.0f;
     float brk = act_held(ACT_BRAKE) ? 1.0f : 0.0f;
     bool hb = act_held(ACT_HANDBRAKE);
-    float steer = in.sx;
+    // response curve: fine control near the centre, full lock at the edge
+    float steer = in.sx * (0.4f + 0.6f * fabsf(in.sx));
     if (d->air) { thr = brk = 0; }
     vehicle_drive(v, thr, brk, steer, hb, dt);
     float before = len2d(p->pos.x, p->pos.z);
@@ -403,6 +434,60 @@ static void update_drive(float dt)
         audio_engine(!v->wrecked && d->accel > 0, fabsf(v->speed) / vehicle_top_speed(v));
 }
 
+static void anim_update(float dt)
+{
+    Player* p = &g.pl;
+    PlayerAnim* a = &s_pa;
+    a->idle += dt;
+    bool foot = p->state == PL_FOOT;
+    float spd = len2d(p->vel.x, p->vel.z);
+
+    // landing: squash, camera dip and a puff of dust scaled by the fall speed
+    if (foot && !p->onGround) a->fallV = p->vel.y;
+    if (foot && p->onGround && !a->wasGround) {
+        float impact = -a->fallV;
+        if (impact > 2.0f) {
+            a->land = clampf(impact / 9.0f, 0.3f, 1.0f);
+            camera_impulse(clampf(impact * 0.07f, 0.15f, 0.9f));
+            if (impact > 6.0f) particles_spawn(P_DUST, p->pos, 3);
+        }
+        a->fallV = 0;
+    }
+    a->wasGround = !foot || p->onGround;
+    a->land = maxf(0.0f, a->land - dt * 3.2f);
+
+    float wantWalk = (foot && p->onGround && p->rollT <= 0) ? clampf(spd / 3.2f, 0, 1.55f) : 0.0f;
+    a->walkAmt = lerpf(a->walkAmt, wantWalk, smooth_k(9.0f, dt));
+    a->run = lerpf(a->run, (p->sprinting && spd > 4.0f) ? 1.0f : 0.0f, smooth_k(5.0f, dt));
+    a->air = lerpf(a->air, (foot && !p->onGround && p->rollT <= 0) ? 1.0f : 0.0f, smooth_k(10.0f, dt));
+
+    // lean with speed and acceleration, roll into turns
+    float accel = (spd - a->prevSpd) / maxf(dt, 0.001f);
+    a->prevSpd = spd;
+    float wantLean = foot ? spd * 0.018f + clampf(accel * 0.012f, -0.12f, 0.14f) + (p->sprinting ? 0.08f : 0.0f) : 0.0f;
+    a->lean = lerpf(a->lean, wantLean, smooth_k(7.0f, dt));
+    float yawRate = wrap_pi(p->yaw - a->prevYaw) / maxf(dt, 0.001f);
+    a->prevYaw = p->yaw;
+    float wantRoll = foot && p->onGround ? clampf(-yawRate * spd * 0.02f, -0.3f, 0.3f) : 0.0f;
+    a->roll = lerpf(a->roll, wantRoll, smooth_k(6.0f, dt));
+
+    // punches: quick extension, slower recovery; fists alternate arms
+    if (p->attackT > a->attackPrev + 0.01f && p->weapon == W_FISTS) a->punchArm ^= 1;
+    if (p->weapon != W_FISTS) a->punchArm = 0;
+    a->attackPrev = p->attackT;
+    float want = 0;
+    if (p->attackT > 0) {
+        float t = 1.0f - p->attackT / 0.25f;
+        want = t < 0.3f ? 1.0f - (1.0f - t / 0.3f) * (1.0f - t / 0.3f) : 1.0f - (t - 0.3f) / 0.7f;
+    }
+    if (p->aiming || (weapon_def(p->weapon)->ranged && act_held(ACT_ATTACK))) want = 1.0f;
+    if (!foot) want = 0;
+    a->punch = p->attackT > 0 ? want : lerpf(a->punch, want, smooth_k(want > a->punch ? 20.0f : 9.0f, dt));
+
+    a->lie = lerpf(a->lie, p->state == PL_KO ? 1.0f : 0.0f, smooth_k(p->state == PL_KO ? 7.0f : 5.0f, dt));
+    a->arms = lerpf(a->arms, p->state == PL_NABBED ? 1.0f : 0.0f, smooth_k(8.0f, dt));
+}
+
 void player_update(float dt)
 {
     Player* p = &g.pl;
@@ -423,6 +508,7 @@ void player_update(float dt)
             if (fmodf(p->koT, 0.5f) < dt && p->state == PL_KO) particles_spawn(P_STAR, v3(p->pos.x, p->pos.y + 0.6f, p->pos.z), 1);
             break;
     }
+    anim_update(dt);
 }
 
 void player_draw(void)
@@ -440,12 +526,17 @@ void player_draw(void)
         Vehicle* v = &g.veh[p->veh];
         const VehDef* d = veh_def(v->type);
         if (v->type == VT_MOTO || v->type == VT_BOAT) {
-            V3 f = heading_fwd(v->yaw);
+            // sit on the seat as the body leans and pitches, and lean with it
+            Mat34 M;
+            mat34_trs(&M, v3(v->pos.x, v->pos.y + v->bounce, v->pos.z), v->yaw, v->pitch, v->roll, v3(1, 1, 1));
             float back = v->type == VT_MOTO ? -0.2f : -0.6f;
-            pose.pos = v3(v->pos.x + f.x * back, v->pos.y + (v->type == VT_MOTO ? 0.55f : 0.45f) + v->bounce, v->pos.z + f.z * back);
+            pose.pos = mat34_apply(&M, 0, v->type == VT_MOTO ? 0.55f : 0.45f, back);
             pose.yaw = v->yaw;
             pose.sit = 1.0f;
-            pose.lean = v->type == VT_MOTO ? 0.25f : 0.0f;
+            pose.hi = true;
+            pose.idle = s_pa.idle;
+            pose.lean = (v->type == VT_MOTO ? 0.25f : 0.0f) + v->pitch;
+            pose.roll = v->roll;
             pose.shadow = false;
             pose.held = W_FISTS;
             pose.hat = v->type == VT_MOTO ? 4 : 0;
@@ -464,16 +555,22 @@ void player_draw(void)
         }
         return;
     }
+    const PlayerAnim* a = &s_pa;
     pose.pos = p->pos;
-    float spd = len2d(p->vel.x, p->vel.z);
     pose.walk = p->anim;
-    pose.walkAmt = clampf(spd / 3.0f, 0, 1);
-    pose.lean = p->sprinting ? 0.22f : (spd > 3.5f ? 0.1f : 0);
-    if (p->attackT > 0 || p->aiming || (weapon_def(p->weapon)->ranged && act_held(ACT_ATTACK))) pose.punch = 1.0f;
-    if (p->rollT > 0) { pose.lean = 0.9f; pose.walkAmt = 0; }
-    if (p->state == PL_KO) pose.lie = 1.0f;
-    if (p->state == PL_NABBED) { pose.armsUp = 1.0f; pose.walkAmt = 0; }
-    if (!p->onGround && p->state == PL_FOOT) pose.walkAmt = 0.4f;
+    pose.walkAmt = a->walkAmt;
+    pose.run = a->run;
+    pose.lean = a->lean;
+    pose.roll = a->roll;
+    pose.punch = a->punch;
+    pose.punchArm = a->punchArm;
+    pose.air = a->air;
+    pose.land = a->land;
+    pose.lie = a->lie;
+    pose.armsUp = a->arms;
+    pose.idle = a->idle;
+    pose.hi = true;
+    if (p->rollT > 0) pose.spin = (1.0f - p->rollT / 0.42f) * TAU_F;   // forward roll
     if (camera_mode() == CAM_AIM) return;   // first-person-ish: hide our own body
     draw_person(&pose);
     if (p->net > 0) {
