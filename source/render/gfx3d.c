@@ -30,6 +30,11 @@ static C3D_Mtx s_view, s_proj;
 static int s_draws, s_verts;
 
 static Vtx s_unitBox[36];
+// citro2d caches which texture-combiner (TEV) setup it last applied and only
+// rewrites it when it thinks it changed. The 3D pass reprograms the TEV, so we
+// save citro2d's stages before 3D and put them back afterwards; otherwise every
+// glyph is drawn as a solid box (texture alpha ignored).
+static C3D_TexEnv s_savedEnv[6];
 
 bool gfx3d_init(int poolVerts)
 {
@@ -144,6 +149,7 @@ static void eye_setup(int eye, float iod, float focus, bool clear)
         C3D_RenderTargetClear(t, C3D_CLEAR_ALL, c, 0);
     }
     C3D_FrameDrawOn(t);
+    for (int i = 0; i < 6; i++) s_savedEnv[i] = *C3D_GetTexEnv(i);
     bind_state();
 
     if (iod == 0.0f)
@@ -189,6 +195,11 @@ void gfx3d_draw_dynamic(void)
     C3D_DrawArrays(GPU_TRIANGLES, 0, s_dynN);
     s_draws++;
     s_verts += s_dynN;
+}
+
+void gfx3d_eye_end(void)
+{
+    for (int i = 0; i < 6; i++) C3D_SetTexEnv(i, &s_savedEnv[i]);
 }
 
 int gfx3d_stat_draws(void) { return s_draws; }

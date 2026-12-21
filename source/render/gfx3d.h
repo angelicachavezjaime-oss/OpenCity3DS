@@ -47,6 +47,7 @@ void gfx3d_eye_begin(int eye, float iod, float focus);      // inside C3D_FrameB
 void gfx3d_eye_begin_noclear(int eye, float iod, float focus); // keeps whatever is already in the target
 void gfx3d_draw_pool(int first, int count, V3 origin);
 void gfx3d_draw_dynamic(void);
+void gfx3d_eye_end(void);   // restore citro2d's GPU state after the 3D pass (call before any 2D)
 bool gfx3d_project(V3 world, float* sx, float* sy, float* depth);
 bool gfx3d_sphere_visible(V3 c, float r);
 int  gfx3d_stat_draws(void);

@@ -391,6 +391,7 @@ static void render_frame(void)
             gfx3d_eye_begin(eye, iod, 5.0f);
             city_draw(s_drawDist, s_drawDist * 0.55f);
             gfx3d_draw_dynamic();
+            gfx3d_eye_end();
             ui_prepare();
             C2D_SceneBegin(top);
         } else if (showcase) {
@@ -402,6 +403,7 @@ static void render_frame(void)
             C2D_Flush();
             gfx3d_eye_begin_noclear(eye, iod, 6.0f);
             gfx3d_draw_dynamic();
+            gfx3d_eye_end();
             ui_prepare();
             C2D_SceneBegin(top);
         } else {
