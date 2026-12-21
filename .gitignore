@@ -1,0 +1,8 @@
+build/
+.tools/
+*.elf
+*.3dsx
+*.smdh
+*.cia
+*.map
+.DS_Store
