@@ -47,7 +47,7 @@ AccessControlInfo:
   # Memory: Old 3DS = 64 MB app region. New 3DS: switch "Legacy" to "124MB"
   # to get the extended region (only applied on New 3DS hardware).
   SystemMode              : 64MB
-  NewSystemMode           : Legacy
+  SystemModeExt           : Legacy
   CpuSpeed                : 804MHz               # New 3DS only, ignored on Old 3DS
   EnableL2Cache           : true                 # New 3DS only
 
